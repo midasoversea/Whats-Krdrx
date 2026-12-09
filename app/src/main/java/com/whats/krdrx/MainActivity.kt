@@ -809,7 +809,6 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
     var confirmClear by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     var selectedConversation by rememberSaveable { mutableStateOf<String?>(null) }
-    var selectedSender by rememberSaveable { mutableStateOf<String?>(null) }
     val expandedSenders = remember { mutableStateListOf<String>() }
     val scope = rememberCoroutineScope()
 
@@ -838,12 +837,10 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
     LaunchedEffect(Unit) { refresh() }
     LaunchedEffect(viewMode) {
         selectedConversation = null
-        selectedSender = null
         expandedSenders.clear()
     }
-    BackHandler(enabled = viewMode == "folder" && (selectedConversation != null || selectedSender != null)) {
-        if (selectedSender != null) selectedSender = null
-        else selectedConversation = null
+    BackHandler(enabled = viewMode == "folder" && selectedConversation != null) {
+        selectedConversation = null
     }
 
     // Keep the original sender grouping for Expand / Collapse.
@@ -861,22 +858,7 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
     val selectedConversationMessages = rows
         .filter { it.conversation == selectedConversation }
         .sortedByDescending { it.receivedAt }
-    val selectedSenderGroups = selectedConversationMessages.groupBy { it.sender }
-        .map { (sender, messages) -> sender to messages.sortedByDescending { it.receivedAt } }
-        .sortedByDescending { it.second.firstOrNull()?.receivedAt ?: 0L }
-    val hasNestedSenders = selectedSenderGroups.any { it.first != selectedConversation }
-    val selectedMessages = when {
-        selectedSender == null -> selectedConversationMessages
-        selectedSender == selectedConversation -> selectedSenderGroups
-            .firstOrNull { it.first == selectedConversation }?.second.orEmpty()
-        else -> selectedSenderGroups.firstOrNull { it.first == selectedSender }?.second.orEmpty()
-    }
-    val folderHeader = when {
-        selectedSender == selectedConversation && selectedSender != null -> "Pesan grup"
-        selectedSender != null -> selectedSender!!
-        selectedConversation != null -> selectedConversation!!
-        else -> "Arsip Notifikasi"
-    }
+    val folderHeader = selectedConversation ?: "Arsip Notifikasi"
 
     Column(modifier.fillMaxSize().padding(16.dp)) {
         Row(
@@ -887,10 +869,7 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                 if (viewMode == "folder" && selectedConversation != null) {
-                    IconButton(onClick = {
-                        if (selectedSender != null) selectedSender = null
-                        else selectedConversation = null
-                    }) {
+                    IconButton(onClick = { selectedConversation = null }) {
                         Icon(Icons.Default.ArrowBack, contentDescription = "Kembali", tint = Color.White)
                     }
                 }
@@ -900,8 +879,7 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
                         fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White
                     )
                     if (viewMode == "folder" && selectedConversation != null) {
-                        val count = if (selectedSender == null) selectedConversationMessages.size else selectedMessages.size
-                        Text("$count pesan", fontSize = 11.sp, color = Color.White.copy(alpha = 0.8f))
+                        Text("${selectedConversationMessages.size} pesan", fontSize = 11.sp, color = Color.White.copy(alpha = 0.8f))
                     }
                 }
             }
@@ -936,11 +914,10 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
                 item {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            when {
-                                viewMode == "folder" && selectedSender != null -> "Pesan dari pengirim"
-                                viewMode == "folder" && selectedConversation != null && hasNestedSenders -> "Pengirim dalam grup"
-                                viewMode == "folder" && selectedConversation != null -> "Daftar pesan"
-                                else -> "Pengirim: ${groupedRows.size} • Catatan: ${rows.size}"
+                            if (viewMode == "folder" && selectedConversation != null) {
+                                "Daftar pesan"
+                            } else {
+                                "Grup: ${conversationFolders.size} • Catatan: ${rows.size}"
                             },
                             modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold
                         )
@@ -964,7 +941,6 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
                                     modifier = Modifier.fillMaxWidth().combinedClickable(
                                         onClick = {
                                             selectedConversation = conversation
-                                            selectedSender = null
                                         }
                                     )
                                 ) {
@@ -988,36 +964,8 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
                                 }
                             }
                         }
-                        selectedSender == null && hasNestedSenders -> {
-                            items(selectedSenderGroups, key = { it.first }) { (sender, messages) ->
-                                val label = if (sender == selectedConversation) "Pesan grup" else sender
-                                Card(
-                                    modifier = Modifier.fillMaxWidth().combinedClickable(
-                                        onClick = { selectedSender = sender }
-                                    )
-                                ) {
-                                    Column(Modifier.fillMaxWidth().padding(14.dp)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(
-                                                Icons.Default.Folder, contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp)
-                                            )
-                                            Spacer(Modifier.width(12.dp))
-                                            Column(Modifier.weight(1f)) {
-                                                Text(label, fontWeight = FontWeight.SemiBold)
-                                                Text(
-                                                    "${messages.size} pesan • Terakhir ${SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(Date(messages.first().receivedAt))}",
-                                                    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                            Icon(Icons.Default.ChevronRight, contentDescription = "Buka folder")
-                                        }
-                                    }
-                                }
-                            }
-                        }
                         else -> {
-                            items(selectedMessages, key = { it.id }) { row ->
+                            items(selectedConversationMessages, key = { it.id }) { row ->
                                 ArchivedMessageCard(row)
                             }
                         }
@@ -1078,7 +1026,6 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
                     rows.clear()
                     expandedSenders.clear()
                     selectedConversation = null
-                    selectedSender = null
                     confirmClear = false
                 }) { Text("Hapus") }
             },
@@ -1184,7 +1131,7 @@ private fun SettingsScreen(
             Column(Modifier.fillMaxWidth().padding(16.dp)) {
                 Text("Mode tampilan arsip", fontWeight = FontWeight.SemiBold)
                 Text(
-                    "Pilih cara menampilkan pesan yang dikelompokkan berdasarkan pengirim.",
+                    "Pilih cara menampilkan pesan yang dikelompokkan berdasarkan grup atau percakapan.",
                     fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.height(8.dp))
