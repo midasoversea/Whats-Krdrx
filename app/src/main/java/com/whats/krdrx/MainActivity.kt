@@ -117,16 +117,15 @@ private fun WhatsKrdrxTheme(darkMode: Boolean, content: @Composable () -> Unit) 
 @Composable
 private fun WhatsKrdrxApp(darkMode: Boolean, onToggleTheme: () -> Unit) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    var dashboard by remember { mutableStateOf(DashboardState()) }
     val context = LocalContext.current
     val archivePrefs = remember { context.getSharedPreferences("whats_krdrx_prefs", Context.MODE_PRIVATE) }
     var archiveViewMode by remember {
         mutableStateOf(archivePrefs.getString("archive_view_mode", "folder") ?: "folder")
     }
+    // Four tabs only: Pesan, Media, Tools, Settings.
     val tabs = listOf(
-        Triple(Icons.Default.Dashboard, "Dasbor", "Dasbor"),
-        Triple(Icons.Default.Image, "Status", "Status"),
-        Triple(Icons.Default.Notifications, "Pesan", "Pesan"),
+        Triple(Icons.Default.Mail, "Pesan", "Pesan"),
+        Triple(Icons.Default.Image, "Media", "Media"),
         Triple(Icons.Default.Build, "Tools", "Tools"),
         Triple(Icons.Default.Settings, "Setelan", "Settings")
     )
@@ -166,15 +165,9 @@ private fun WhatsKrdrxApp(darkMode: Boolean, onToggleTheme: () -> Unit) {
         }
     ) { padding ->
         when (tab) {
-            0 -> DashboardScreen(
-                state = dashboard,
-                onStateChange = { dashboard = it },
-                onOpenTab = { tab = it },
-                modifier = Modifier.padding(padding)
-            )
+            0 -> NotificationArchiveScreen(archiveViewMode, Modifier.padding(padding))
             1 -> StatusDownloaderScreen(Modifier.padding(padding))
-            2 -> NotificationArchiveScreen(archiveViewMode, Modifier.padding(padding))
-            3 -> StatusOptimizerScreen(Modifier.padding(padding))
+            2 -> StatusOptimizerScreen(Modifier.padding(padding))
             else -> SettingsScreen(
                 darkMode = darkMode,
                 onToggleTheme = onToggleTheme,
