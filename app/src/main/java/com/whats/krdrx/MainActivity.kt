@@ -58,11 +58,26 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
+import java.text.Normalizer
 import java.util.Date
 import java.util.Locale
 
 private val WhatsGreen = Color(0xFF25D366)
 private val DarkGreen = Color(0xFF075E54)
+
+/** Canonical key for visually identical chat names (NBSP, zero-width chars, spacing, Unicode form). */
+private fun archiveConversationKey(value: String): String =
+    Normalizer.normalize(value, Normalizer.Form.NFC)
+        .replace(Regex("[\\u200B-\\u200D\\uFEFF]"), "")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+        .lowercase(Locale.ROOT)
+
+private fun archiveConversationLabel(value: String): String =
+    Normalizer.normalize(value, Normalizer.Form.NFC)
+        .replace(Regex("[\\u200B-\\u200D\\uFEFF]"), "")
+        .replace(Regex("\\s+"), " ")
+        .trim()
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -848,17 +863,32 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
         .map { (sender, messages) -> sender to messages.sortedByDescending { it.receivedAt } }
         .sortedByDescending { it.second.firstOrNull()?.receivedAt ?: 0L }
 
-    // Folder biasa uses conversation as the parent key. Group sender folders
-    // are shown one level below their conversation folder.
-    val conversationFolders = rows.groupBy { it.conversation }
-        .map { (conversation, messages) ->
-            conversation to messages.sortedByDescending { it.receivedAt }
+    // Folder biasa groups by a canonical conversation key, not raw notification text.
+    // This merges names that only differ by invisible Unicode characters or whitespace.
+    val conversationFolders = rows.groupBy { archiveConversationKey(it.conversation) }
+        .map { (conversationKey, messages) ->
+            val label = messages
+                .map { archiveConversationLabel(it.conversation) }
+                .filter { it.isNotBlank() }
+                .groupingBy { it }
+                .eachCount()
+                .maxByOrNull { it.value }
+                ?.key
+                ?: "WhatsApp"
+            Triple(
+                conversationKey,
+                label,
+                messages.sortedByDescending { it.receivedAt }
+            )
         }
-        .sortedByDescending { it.second.firstOrNull()?.receivedAt ?: 0L }
+        .sortedByDescending { it.third.firstOrNull()?.receivedAt ?: 0L }
     val selectedConversationMessages = rows
-        .filter { it.conversation == selectedConversation }
+        .filter { archiveConversationKey(it.conversation) == selectedConversation }
         .sortedByDescending { it.receivedAt }
-    val folderHeader = selectedConversation ?: "Arsip Notifikasi"
+    val folderHeader = conversationFolders
+        .firstOrNull { it.first == selectedConversation }
+        ?.second
+        ?: "Arsip Notifikasi"
 
     Column(modifier.fillMaxSize().padding(16.dp)) {
         Row(
@@ -936,11 +966,11 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
                 } else if (viewMode == "folder") {
                     when {
                         selectedConversation == null -> {
-                            items(conversationFolders, key = { it.first }) { (conversation, messages) ->
+                            items(conversationFolders, key = { it.first }) { (conversationKey, conversation, messages) ->
                                 Card(
                                     modifier = Modifier.fillMaxWidth().combinedClickable(
                                         onClick = {
-                                            selectedConversation = conversation
+                                            selectedConversation = conversationKey
                                         }
                                     )
                                 ) {
