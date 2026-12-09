@@ -1085,13 +1085,21 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
                     items(selectedFolder.messages, key = { it.id }) { row ->
                         ArchivedMessageCard(row)
                     }
-                } else if (viewMode == "folder" && selectedFolder != null) {
+                } else if (viewMode == "folder" && selectedFolder != null && selectedFolder.children.isNotEmpty()) {
                     items(selectedFolder.children, key = { it.key }) { child ->
-                        ArchiveFolderCard(
-                            folder = child,
-                            trailingIcon = Icons.Default.ChevronRight,
-                            onClick = { selectedFolderKey = child.key }
-                        )
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(start = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(child.title, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
+                            child.messages.forEach { message ->
+                                ArchivedMessageCard(message.copy(sender = child.title))
+                            }
+                        }
+                    }
+                } else if (viewMode == "folder" && selectedFolder != null) {
+                    items(selectedFolder.messages, key = { it.id }) { row ->
+                        ArchivedMessageCard(row)
                     }
                 } else if (viewMode == "folder") {
                     items(archiveFolders, key = { it.key }) { folder ->
@@ -1115,23 +1123,20 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
                             )
                             if (expanded) {
                                 if (folder.children.isNotEmpty()) {
-                                    folder.children.forEach { child ->
-                                        val childExpanded = child.key in expandedFolders
-                                        ArchiveFolderCard(
-                                            folder = child,
-                                            trailingIcon = if (childExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                            onClick = {
-                                                if (childExpanded) expandedFolders.remove(child.key)
-                                                else expandedFolders.add(child.key)
-                                            },
-                                            modifier = Modifier.padding(start = 24.dp)
-                                        )
-                                        if (childExpanded) {
-                                            Column(
-                                                modifier = Modifier.padding(start = 24.dp),
-                                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                                            ) {
-                                                child.messages.forEach { message -> ArchivedMessageCard(message) }
+                                    Column(
+                                        modifier = Modifier.padding(start = 24.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        folder.children.forEach { child ->
+                                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Text(
+                                                    child.title,
+                                                    fontWeight = FontWeight.Bold,
+                                                    style = MaterialTheme.typography.titleSmall
+                                                )
+                                                child.messages.forEach { message ->
+                                                    ArchivedMessageCard(message.copy(sender = child.title))
+                                                }
                                             }
                                         }
                                     }
