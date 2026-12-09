@@ -2,7 +2,9 @@ name: Android Build
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, status-optimizer ]
+  pull_request:
+    branches: [ status-optimizer ]
   workflow_dispatch:
 
 permissions:
