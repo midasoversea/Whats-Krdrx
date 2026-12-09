@@ -820,18 +820,24 @@ private data class ParsedArchiveRow(
  * so old database records are handled without a migration.
  */
 private fun buildArchiveFolders(rows: List<ArchivedNotification>): List<ArchiveFolder> {
-    val normalizedRows = rows.map { it to it.sender.trim() }
+    // Abaikan notifikasi status koneksi WhatsApp yang bukan pesan percakapan.
+    val validRows = rows.filterNot { row ->
+        row.sender.trim().equals("WhatsApp", ignoreCase = true) &&
+            row.message.contains("memeriksa pesan baru", ignoreCase = true)
+    }
+    val normalizedRows = validRows.map { it to it.sender.trim() }
     val distinctTitles = normalizedRows.map { it.second }.filter { it.isNotBlank() }.distinct()
 
-    // Infer a group only when another archived title starts with its exact title
-    // followed by a known WhatsApp group separator.
+    // Kenali judul induk jika judul lain diawali nama grup + pemisah anggota.
+    val memberSeparator = Regex(
+        "^(?:\\\\s*:\\\\s*|\\\\s*-\\\\s*|\\\\s*[–—]\\\\s*|\\\\s*\\\\(\\\\d+\\\\s+pesan\\\\)\\\\s*:).*",
+        RegexOption.IGNORE_CASE
+    )
     val groupNames = distinctTitles.filter { possibleGroup ->
         distinctTitles.any { candidate ->
             candidate.length > possibleGroup.length &&
                 candidate.startsWith(possibleGroup, ignoreCase = true) &&
-                candidate.substring(possibleGroup.length).matches(
-                    Regex("^(?:\\s*:\\s*|\\s*\\(\\d+\\s+pesan\\)\\s*:).*", RegexOption.IGNORE_CASE)
-                )
+                memberSeparator.matches(candidate.substring(possibleGroup.length))
         }
     }.sortedByDescending { it.length }
 
@@ -839,18 +845,15 @@ private fun buildArchiveFolders(rows: List<ArchivedNotification>): List<ArchiveF
         val group = groupNames.firstOrNull { candidate ->
             title.length > candidate.length &&
                 title.startsWith(candidate, ignoreCase = true) &&
-                title.substring(candidate.length).matches(
-                    Regex("^(?:\\s*:\\s*|\\s*\\(\\d+\\s+pesan\\)\\s*:).*", RegexOption.IGNORE_CASE)
-                )
+                memberSeparator.matches(title.substring(candidate.length))
         } ?: return null
 
         var suffix = title.substring(group.length).trim()
         suffix = suffix.replaceFirst(
-            Regex("^\\(\\d+\\s+pesan\\)\\s*:\\s*", RegexOption.IGNORE_CASE),
-            ""
+            Regex("^\\\\(\\\\d+\\\\s+pesan\\\\)\\\\s*:\\\\s*", RegexOption.IGNORE_CASE), ""
         )
-        suffix = suffix.replaceFirst(Regex("^:\\s*"), "")
-        suffix = suffix.replaceFirst(Regex("^~\\s*"), "")
+        suffix = suffix.replaceFirst(Regex("^[:\\\\-–—]\\\\s*"), "")
+        suffix = suffix.replaceFirst(Regex("^~\\\\s*"), "")
         val member = suffix.trim()
         return if (member.isNotBlank()) group to member else null
     }
@@ -866,11 +869,10 @@ private fun buildArchiveFolders(rows: List<ArchivedNotification>): List<ArchiveF
             .filter { it.groupName.equals(groupName, ignoreCase = true) && it.senderName != null }
             .groupBy { it.senderName!!.trim() }
             .map { (sender, entries) ->
-                val messages = entries.map { it.row }.sortedByDescending { it.receivedAt }
                 ArchiveFolder(
                     key = "member:$groupName:$sender",
                     title = sender,
-                    messages = messages
+                    messages = entries.map { it.row }.sortedByDescending { it.receivedAt }
                 )
             }
 
@@ -879,40 +881,37 @@ private fun buildArchiveFolders(rows: List<ArchivedNotification>): List<ArchiveF
             .map { it.row }
             .sortedByDescending { it.receivedAt }
 
-        val children = (memberFolders + if (groupOnlyMessages.isNotEmpty()) {
-            listOf(
-                ArchiveFolder(
-                    key = "group-messages:$groupName",
-                    title = "Pesan grup",
-                    messages = groupOnlyMessages
-                )
-            )
-        } else emptyList()).sortedByDescending {
-            it.messages.firstOrNull()?.receivedAt ?: 0L
-        }
+        // Pesan tanpa identitas anggota tetap ditampilkan langsung di halaman grup,
+        // bukan sebagai folder tambahan.
+        val allMessages = (memberFolders.flatMap { it.messages } + groupOnlyMessages)
+            .distinctBy { it.id }
+            .sortedByDescending { it.receivedAt }
 
-        val allMessages = children.flatMap { it.messages }.sortedByDescending { it.receivedAt }
         folders += ArchiveFolder(
             key = "group:$groupName",
             title = groupName,
             messages = allMessages,
-            children = children
+            children = memberFolders.sortedByDescending {
+                it.messages.firstOrNull()?.receivedAt ?: 0L
+            }
         )
     }
 
     parsed
         .filter { parsedRow ->
-            parsedRow.groupName == null && groupNames.none { group ->
-                parsedRow.row.sender.trim().equals(group, ignoreCase = true)
-            }
+            parsedRow.groupName == null &&
+                groupNames.none { group ->
+                    parsedRow.row.sender.trim().equals(group, ignoreCase = true)
+                } &&
+                !(parsedRow.row.sender.trim().equals("WhatsApp", ignoreCase = true) &&
+                    parsedRow.row.message.contains("memeriksa pesan baru", ignoreCase = true))
         }
         .groupBy { it.row.sender.trim().ifBlank { "WhatsApp" } }
         .forEach { (sender, entries) ->
-            val messages = entries.map { it.row }.sortedByDescending { it.receivedAt }
             folders += ArchiveFolder(
                 key = "sender:$sender",
                 title = sender,
-                messages = messages
+                messages = entries.map { it.row }.sortedByDescending { it.receivedAt }
             )
         }
 
