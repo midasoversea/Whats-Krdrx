@@ -68,7 +68,10 @@ class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats
     fun all(): List<ArchivedNotification> {
         val rows = mutableListOf<ArchivedNotification>()
         readableDatabase.rawQuery(
-            "SELECT id,sender,message,received_at FROM archive ORDER BY received_at DESC", null
+            """SELECT id,sender,message,received_at FROM archive
+               WHERE NOT (LOWER(TRIM(sender)) = 'whatsapp'
+                   AND LOWER(message) LIKE '%memeriksa pesan baru%')
+               ORDER BY received_at DESC""", null
         ).use { c ->
             while (c.moveToNext()) rows += ArchivedNotification(c.getLong(0), c.getString(1), c.getString(2), c.getLong(3))
         }
@@ -82,11 +85,18 @@ class WhatsAppNotificationListener : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         if (sbn.packageName != "com.whatsapp" && sbn.packageName != "com.whatsapp.w4b") return
         val extras = sbn.notification?.extras ?: return
-        val sender = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.takeIf { it.isNotBlank() } ?: "WhatsApp"
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
         val message = sequenceOf(
             extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
             extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
         ).filterNotNull().firstOrNull { it.isNotBlank() } ?: return
+
+        // Notifikasi "memeriksa pesan baru" adalah status koneksi, bukan pesan chat.
+        if (title.equals("WhatsApp", ignoreCase = true) &&
+            message.contains("memeriksa pesan baru", ignoreCase = true)
+        ) return
+
+        val sender = title.ifBlank { "WhatsApp" }
         runCatching {
             NotificationArchiveDb(applicationContext).use { it.add(sender, message, sbn.postTime, sbn.packageName) }
         }
