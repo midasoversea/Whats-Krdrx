@@ -104,6 +104,9 @@ private fun WhatsKrdrxTheme(darkMode: Boolean, content: @Composable () -> Unit) 
 private fun WhatsKrdrxApp(darkMode: Boolean, onToggleTheme: () -> Unit) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var dashboard by remember { mutableStateOf(DashboardState()) }
+    val context = LocalContext.current
+    val archivePrefs = remember { context.getSharedPreferences("whats_krdrx_prefs", Context.MODE_PRIVATE) }
+    var archiveViewMode by remember { mutableStateOf(archivePrefs.getString("archive_view_mode", "folder") ?: "folder") }
     val tabs = listOf(
         Triple(Icons.Default.Dashboard, "Dasbor", "Dasbor"),
         Triple(Icons.Default.Image, "Status", "Status"),
@@ -154,9 +157,9 @@ private fun WhatsKrdrxApp(darkMode: Boolean, onToggleTheme: () -> Unit) {
                 modifier = Modifier.padding(padding)
             )
             1 -> StatusDownloaderScreen(Modifier.padding(padding))
-            2 -> NotificationArchiveScreen(Modifier.padding(padding))
+            2 -> NotificationArchiveScreen(archiveViewMode, Modifier.padding(padding))
             3 -> SimpleScreen("WhatsApp Tools", "Modul alat bantu tambahan akan dikembangkan setelah dua fitur utama stabil.", Modifier.padding(padding))
-            else -> SettingsScreen(darkMode, onToggleTheme, Modifier.padding(padding))
+            else -> SettingsScreen(darkMode, onToggleTheme, archiveViewMode, { mode -> archiveViewMode = mode; archivePrefs.edit().putString("archive_view_mode", mode).apply() }, Modifier.padding(padding))
         }
     }
 }
@@ -775,12 +778,14 @@ private fun formatVideoTime(milliseconds: Int): String {
 }
 
 @Composable
-private fun NotificationArchiveScreen(modifier: Modifier = Modifier) {
+private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     var access by remember { mutableStateOf(isNotificationAccessEnabled(context)) }
     val rows = remember { mutableStateListOf<ArchivedNotification>() }
     var confirmClear by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
+    var selectedSender by rememberSaveable { mutableStateOf<String?>(null) }
+    val expandedSenders = remember { mutableStateListOf<String>() }
     val scope = rememberCoroutineScope()
 
     fun refresh() {
@@ -803,6 +808,12 @@ private fun NotificationArchiveScreen(modifier: Modifier = Modifier) {
     }
 
     LaunchedEffect(Unit) { refresh() }
+    BackHandler(enabled = viewMode == "folder" && selectedSender != null) { selectedSender = null }
+
+    val groupedRows = rows.groupBy { it.sender }
+        .map { entry -> entry.key to entry.value.sortedByDescending { it.receivedAt } }
+        .sortedByDescending { entry -> entry.second.firstOrNull()?.receivedAt ?: 0L }
+    val selectedMessages = groupedRows.firstOrNull { it.first == selectedSender }?.second.orEmpty()
 
     Column(modifier.fillMaxSize().padding(16.dp)) {
         Row(
@@ -810,26 +821,30 @@ private fun NotificationArchiveScreen(modifier: Modifier = Modifier) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text("Arsip Notifikasi", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
-            IconButton(onClick = { refresh() }, enabled = !refreshing) {
-                if (refreshing) {
-                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = Color.White)
-                } else {
-                    Icon(Icons.Default.Refresh, null, tint = Color.White)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (viewMode == "folder" && selectedSender != null) {
+                    IconButton(onClick = { selectedSender = null }) {
+                        Icon(Icons.Default.ArrowBack, "Kembali", tint = Color.White)
+                    }
                 }
+                Column {
+                    Text(if (selectedSender != null && viewMode == "folder") selectedSender!! else "Arsip Notifikasi", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    if (selectedSender != null && viewMode == "folder") {
+                        Text("${selectedMessages.size} pesan", fontSize = 11.sp, color = Color.White.copy(alpha = 0.8f))
+                    }
+                }
+            }
+            IconButton(onClick = { refresh() }, enabled = !refreshing) {
+                if (refreshing) CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = Color.White)
+                else Icon(Icons.Default.Refresh, null, tint = Color.White)
             }
         }
         Spacer(Modifier.height(12.dp))
 
         if (!access) {
-            InfoCard(
-                "Akses notifikasi belum aktif",
-                "Tekan Pengaturan akses, lalu izinkan Whats-Krdrx pada daftar Akses notifikasi Android."
-            )
+            InfoCard("Akses notifikasi belum aktif", "Tekan Pengaturan akses, lalu izinkan Whats-Krdrx pada daftar Akses notifikasi Android.")
             Spacer(Modifier.height(8.dp))
-            Button(onClick = { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }) {
-                Text("Pengaturan akses")
-            }
+            Button(onClick = { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }) { Text("Pengaturan akses") }
             Spacer(Modifier.height(12.dp))
         } else {
             InfoCard("Akses notifikasi aktif", "")
@@ -837,10 +852,7 @@ private fun NotificationArchiveScreen(modifier: Modifier = Modifier) {
         }
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 item {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Catatan tersimpan: ${rows.size}", modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
@@ -849,23 +861,40 @@ private fun NotificationArchiveScreen(modifier: Modifier = Modifier) {
                 }
                 if (rows.isEmpty()) {
                     item {
-                        InfoCard(
-                            "Belum ada catatan",
-                            "Pesan baru yang muncul sebagai notifikasi WhatsApp akan tercatat di sini jika preview notifikasi menampilkan isi pesan."
-                        )
+                        InfoCard("Belum ada catatan", "Pesan baru yang muncul sebagai notifikasi WhatsApp akan tercatat di sini jika preview notifikasi menampilkan isi pesan.")
+                    }
+                } else if (viewMode == "folder" && selectedSender != null) {
+                    items(selectedMessages, key = { it.id }) { row ->
+                        ArchivedMessageCard(row)
                     }
                 } else {
-                    items(rows, key = { it.id }) { row ->
-                        Card {
-                            Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                    items(groupedRows, key = { it.first }) { (sender, messages) ->
+                        val expanded = sender in expandedSenders
+                        Card(
+                            onClick = {
+                                if (viewMode == "folder") selectedSender = sender
+                                else if (expanded) expandedSenders.remove(sender) else expandedSenders.add(sender)
+                            }
+                        ) {
+                            Column(Modifier.fillMaxWidth().padding(14.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(row.sender, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                    Text(SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(Date(row.receivedAt)), fontSize = 10.sp)
+                                    Icon(Icons.Default.Folder, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(sender, fontWeight = FontWeight.SemiBold)
+                                        Text("${messages.size} pesan • Terakhir ${SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(Date(messages.first().receivedAt))}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Icon(
+                                        if (viewMode == "folder") Icons.Default.ChevronRight else if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                        contentDescription = if (viewMode == "folder") "Buka folder" else if (expanded) "Tutup folder" else "Buka folder"
+                                    )
                                 }
-                                Spacer(Modifier.height(5.dp))
-                                Text(row.message, fontSize = 14.sp)
-                                Spacer(Modifier.height(4.dp))
-                                Text("Sumber: notifikasi Android", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f))
+                                if (viewMode == "expand" && expanded) {
+                                    Spacer(Modifier.height(10.dp))
+                                    HorizontalDivider()
+                                    Spacer(Modifier.height(8.dp))
+                                    messages.forEach { message -> ArchivedMessageCard(message) }
+                                }
                             }
                         }
                     }
@@ -883,11 +912,32 @@ private fun NotificationArchiveScreen(modifier: Modifier = Modifier) {
                 TextButton(onClick = {
                     NotificationArchiveDb(context).use { it.clearAll() }
                     rows.clear()
+                    expandedSenders.clear()
+                    selectedSender = null
                     confirmClear = false
                 }) { Text("Hapus") }
             },
             dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Batal") } }
         )
+    }
+}
+
+@Composable
+private fun ArchivedMessageCard(row: ArchivedNotification) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Column(Modifier.fillMaxWidth().padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(row.sender, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text(SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(Date(row.receivedAt)), fontSize = 10.sp)
+            }
+            Spacer(Modifier.height(5.dp))
+            Text(row.message, fontSize = 14.sp)
+            Spacer(Modifier.height(4.dp))
+            Text("Sumber: notifikasi Android", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f))
+        }
     }
 }
 
@@ -917,7 +967,13 @@ private fun SimpleScreen(title: String, description: String, modifier: Modifier 
 }
 
 @Composable
-private fun SettingsScreen(darkMode: Boolean, onToggleTheme: () -> Unit, modifier: Modifier = Modifier) {
+private fun SettingsScreen(
+    darkMode: Boolean,
+    onToggleTheme: () -> Unit,
+    archiveViewMode: String,
+    onArchiveViewModeChange: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
     Column(modifier.fillMaxSize().padding(20.dp)) {
         Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = DarkGreen) {
             Text("Pengaturan", modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
@@ -934,6 +990,30 @@ private fun SettingsScreen(darkMode: Boolean, onToggleTheme: () -> Unit, modifie
             }
         }
         Spacer(Modifier.height(18.dp))
-        Text("Whats-Krdrx • 1.4.2", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), fontSize = 12.sp)
+        Text("Arsip notifikasi", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(8.dp))
+        Card {
+            Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                Text("Mode tampilan arsip", fontWeight = FontWeight.SemiBold)
+                Text("Pilih cara menampilkan pesan yang dikelompokkan berdasarkan pengirim.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected = archiveViewMode == "folder", onClick = { onArchiveViewModeChange("folder") })
+                    Column(Modifier.weight(1f)) {
+                        Text("Folder biasa", fontWeight = FontWeight.Medium)
+                        Text("Buka folder ke halaman pesan tersendiri.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected = archiveViewMode == "expand", onClick = { onArchiveViewModeChange("expand") })
+                    Column(Modifier.weight(1f)) {
+                        Text("Expand / Collapse", fontWeight = FontWeight.Medium)
+                        Text("Tampilkan pesan langsung di daftar folder.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(18.dp))
+        Text("Whats-Krdrx • 1.5.0", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), fontSize = 12.sp)
     }
 }
