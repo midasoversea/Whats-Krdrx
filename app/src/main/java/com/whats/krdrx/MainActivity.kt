@@ -808,6 +808,7 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
     }
 
     LaunchedEffect(Unit) { refresh() }
+    LaunchedEffect(viewMode) { selectedSender = null; expandedSenders.clear() }
     BackHandler(enabled = viewMode == "folder" && selectedSender != null) { selectedSender = null }
 
     val groupedRows = rows.groupBy { it.sender }
