@@ -990,6 +990,7 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
 
 @Composable
 private fun ArchivedMessageCard(row: ArchivedNotification) {
+    val context = LocalContext.current
     var menuOpen by remember { mutableStateOf(false) }
     Box {
         Card(
@@ -1022,7 +1023,7 @@ private fun ArchivedMessageCard(row: ArchivedNotification) {
                 leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
                 onClick = {
                     menuOpen = false
-                    copyToClipboard(LocalContext.current, "Pesan", row.message)
+                    copyToClipboard(context, "Pesan", row.message)
                 }
             )
         }
