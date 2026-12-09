@@ -151,10 +151,10 @@ private fun isChatMessageNotification(notification: Notification, title: String,
     val titleText = title.trim()
     val bodyText = message.trim()
     val activityPattern = Regex(
-        """(?i)\\b(panggilan|telepon|video call|panggilan video|berdering|memanggil|ringing|calling|ongoing call|missed call|panggilan tak terjawab|panggilan tidak terjawab)\\b"""
+        """(?i)\b(panggilan|telepon|video call|panggilan video|berdering|memanggil|ringing|calling|ongoing call|missed call|panggilan tak terjawab|panggilan tidak terjawab)\b"""
     )
     val summaryPattern = Regex(
-        """(?i)^\\s*\\d+\\s+(pesan baru|messages? new|new messages?)\\s*$"""
+        """(?i)^\s*\d+\s+(pesan baru|messages? new|new messages?)\s*$"""
     )
     if (activityPattern.containsMatchIn(titleText) || activityPattern.containsMatchIn(bodyText)) return false
     if (summaryPattern.matches(bodyText)) return false
