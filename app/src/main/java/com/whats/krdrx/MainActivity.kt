@@ -1030,7 +1030,15 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
                     // as sibling/top-level folders while the group is collapsed.
                     items(expandableConversationFolders, key = { it.first }) { (conversationKey, conversation, messages) ->
                         val conversationExpanded = conversationKey in expandedConversations
+                        // Some archived rows have no separately identified sender:
+                        // the parser stores the conversation title in both fields.
+                        // Do not render that same group name as a child sender folder.
+                        val groupLevelMessages = messages
+                            .filter { archiveConversationKey(it.sender) == conversationKey }
+                            .sortedByDescending { it.receivedAt }
+
                         val senderFolders = messages
+                            .filter { archiveConversationKey(it.sender) != conversationKey }
                             .groupBy { archiveConversationKey(it.sender) }
                             .map { (senderKey, senderMessages) ->
                                 val senderLabel = senderMessages.firstOrNull()?.sender?.let(::archiveConversationLabel)
@@ -1084,6 +1092,11 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
                                     Spacer(Modifier.height(10.dp))
                                     HorizontalDivider()
                                     Spacer(Modifier.height(8.dp))
+                                    // Messages without a distinct sender stay directly under
+                                    // the expanded group; they are never wrapped in a duplicate
+                                    // child folder bearing the same name as the parent group.
+                                    groupLevelMessages.forEach { message -> ArchivedMessageCard(message) }
+
                                     senderFolders.forEach { (senderKey, sender, senderMessages) ->
                                         val childStateKey = "$conversationKey::$senderKey"
                                         val senderExpanded = childStateKey in expandedSenders
