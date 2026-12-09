@@ -142,15 +142,38 @@ class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats
     fun clearAll() { writableDatabase.delete("archive", null, null) }
 }
 
+private fun isChatMessageNotification(notification: Notification, title: String, message: String): Boolean {
+    val extras = notification.extras ?: return false
+    if (notification.category == Notification.CATEGORY_CALL) return false
+    if ((notification.flags and Notification.FLAG_ONGOING_EVENT) != 0) return false
+    if (extras.getBoolean("android.isGroupSummary", false)) return false
+
+    val titleText = title.trim()
+    val bodyText = message.trim()
+    val activityPattern = Regex(
+        """(?i)\\b(panggilan|telepon|video call|panggilan video|berdering|memanggil|ringing|calling|ongoing call|missed call|panggilan tak terjawab|panggilan tidak terjawab)\\b"""
+    )
+    val summaryPattern = Regex(
+        """(?i)^\\s*\\d+\\s+(pesan baru|messages? new|new messages?)\\s*$"""
+    )
+    if (activityPattern.containsMatchIn(titleText) || activityPattern.containsMatchIn(bodyText)) return false
+    if (summaryPattern.matches(bodyText)) return false
+    if (titleText.equals("WhatsApp", ignoreCase = true) || titleText.equals("WhatsApp Business", ignoreCase = true)) return false
+
+    return bodyText.isNotBlank()
+}
+
 class WhatsAppNotificationListener : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         if (sbn.packageName != "com.whatsapp" && sbn.packageName != "com.whatsapp.w4b") return
-        val extras = sbn.notification?.extras ?: return
-        val sender = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.takeIf { it.isNotBlank() } ?: "WhatsApp"
+        val notification = sbn.notification ?: return
+        val extras = notification.extras ?: return
+        val sender = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.takeIf { it.isNotBlank() } ?: return
         val message = sequenceOf(
             extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
             extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
         ).filterNotNull().firstOrNull { it.isNotBlank() } ?: return
+        if (!isChatMessageNotification(notification, sender, message)) return
         runCatching {
             NotificationArchiveDb(applicationContext).use { it.add(sender, message, sbn.postTime, sbn.packageName) }
         }
