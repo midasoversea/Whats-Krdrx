@@ -800,6 +800,139 @@ private fun copyToClipboard(context: Context, label: String, text: String) {
     }
 }
 
+private data class ArchiveFolder(
+    val key: String,
+    val title: String,
+    val messages: List<ArchivedNotification>,
+    val children: List<ArchiveFolder> = emptyList()
+)
+
+private data class ParsedArchiveRow(
+    val row: ArchivedNotification,
+    val groupName: String?,
+    val senderName: String?
+)
+
+/**
+ * WhatsApp group notification titles can look like:
+ * "Group name (6 pesan): ~ Sender name".
+ * Keep the original archive rows unchanged and normalize only for display,
+ * so old database records are handled without a migration.
+ */
+private fun buildArchiveFolders(rows: List<ArchivedNotification>): List<ArchiveFolder> {
+    val groupTitlePattern = Regex(
+        "^(.*?)\\s*\\(\\d+\\s+pesan\\):\\s*~\\s*(.+)$",
+        RegexOption.IGNORE_CASE
+    )
+    val parsed = rows.map { row ->
+        val match = groupTitlePattern.matchEntire(row.sender.trim())
+        if (match != null) {
+            ParsedArchiveRow(
+                row = row,
+                groupName = match.groupValues[1].trim().takeIf { it.isNotBlank() },
+                senderName = match.groupValues[2].trim().takeIf { it.isNotBlank() }
+            )
+        } else {
+            ParsedArchiveRow(row, null, null)
+        }
+    }
+
+    val groupNames = parsed.mapNotNull { it.groupName }.toSet()
+    val folders = mutableListOf<ArchiveFolder>()
+
+    groupNames.forEach { groupName ->
+        val memberFolders = parsed
+            .filter { it.groupName == groupName && it.senderName != null }
+            .groupBy { it.senderName!! }
+            .map { (sender, entries) ->
+                val messages = entries.map { it.row }.sortedByDescending { it.receivedAt }
+                ArchiveFolder(
+                    key = "member:$groupName:$sender",
+                    title = sender,
+                    messages = messages
+                )
+            }
+
+        // Older/group-summary notifications may contain only the group title.
+        // Keep those messages under the group instead of creating a duplicate
+        // top-level folder with the same name.
+        val groupOnlyMessages = parsed
+            .filter { it.groupName == null && it.row.sender.trim() == groupName }
+            .map { it.row }
+            .sortedByDescending { it.receivedAt }
+
+        val children = (memberFolders + if (groupOnlyMessages.isNotEmpty()) {
+            listOf(
+                ArchiveFolder(
+                    key = "group-messages:$groupName",
+                    title = "Pesan grup",
+                    messages = groupOnlyMessages
+                )
+            )
+        } else emptyList()).sortedByDescending {
+            it.messages.firstOrNull()?.receivedAt ?: 0L
+        }
+
+        val allMessages = children.flatMap { it.messages }.sortedByDescending { it.receivedAt }
+        folders += ArchiveFolder(
+            key = "group:$groupName",
+            title = groupName,
+            messages = allMessages,
+            children = children
+        )
+    }
+
+    parsed
+        .filter { it.groupName == null && it.row.sender.trim() !in groupNames }
+        .groupBy { it.row.sender.trim().ifBlank { "WhatsApp" } }
+        .forEach { (sender, entries) ->
+            val messages = entries.map { it.row }.sortedByDescending { it.receivedAt }
+            folders += ArchiveFolder(
+                key = "sender:$sender",
+                title = sender,
+                messages = messages
+            )
+        }
+
+    return folders.sortedByDescending { it.messages.firstOrNull()?.receivedAt ?: 0L }
+}
+
+@Composable
+private fun ArchiveFolderCard(
+    folder: ArchiveFolder,
+    trailingIcon: ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        modifier = modifier.fillMaxWidth().combinedClickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                Icons.Default.Folder,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(28.dp)
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(folder.title, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "${folder.messages.size} pesan • Terakhir ${folder.messages.firstOrNull()?.let {
+                        SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(Date(it.receivedAt))
+                    } ?: "-"}",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Icon(trailingIcon, contentDescription = null)
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Modifier) {
@@ -808,8 +941,8 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
     val rows = remember { mutableStateListOf<ArchivedNotification>() }
     var confirmClear by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
-    var selectedSender by rememberSaveable { mutableStateOf<String?>(null) }
-    val expandedSenders = remember { mutableStateListOf<String>() }
+    var selectedFolderKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val expandedFolders = remember { mutableStateListOf<String>() }
     val scope = rememberCoroutineScope()
 
     fun refresh() {
@@ -836,17 +969,20 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
 
     LaunchedEffect(Unit) { refresh() }
     LaunchedEffect(viewMode) {
-        selectedSender = null
-        expandedSenders.clear()
-    }
-    BackHandler(enabled = viewMode == "folder" && selectedSender != null) {
-        selectedSender = null
+        selectedFolderKey = null
+        expandedFolders.clear()
     }
 
-    val groupedRows = rows.groupBy { it.sender }
-        .map { (sender, messages) -> sender to messages.sortedByDescending { it.receivedAt } }
-        .sortedByDescending { it.second.firstOrNull()?.receivedAt ?: 0L }
-    val selectedMessages = groupedRows.firstOrNull { it.first == selectedSender }?.second.orEmpty()
+    val archiveFolders = remember(rows.toList()) { buildArchiveFolders(rows.toList()) }
+    val allFolders = archiveFolders.flatMap { parent -> listOf(parent) + parent.children }
+    val selectedFolder = allFolders.firstOrNull { it.key == selectedFolderKey }
+    val selectedParent = archiveFolders.firstOrNull { parent ->
+        parent.children.any { it.key == selectedFolderKey }
+    }
+
+    BackHandler(enabled = viewMode == "folder" && selectedFolderKey != null) {
+        selectedFolderKey = selectedParent?.key
+    }
 
     Column(modifier.fillMaxSize().padding(16.dp)) {
         Row(
@@ -856,18 +992,22 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                if (viewMode == "folder" && selectedSender != null) {
-                    IconButton(onClick = { selectedSender = null }) {
+                if (viewMode == "folder" && selectedFolderKey != null) {
+                    IconButton(onClick = { selectedFolderKey = selectedParent?.key }) {
                         Icon(Icons.Default.ArrowBack, contentDescription = "Kembali", tint = Color.White)
                     }
                 }
                 Column {
                     Text(
-                        if (viewMode == "folder" && selectedSender != null) selectedSender!! else "Arsip Notifikasi",
+                        if (viewMode == "folder" && selectedFolder != null) selectedFolder.title else "Arsip Notifikasi",
                         fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White
                     )
-                    if (viewMode == "folder" && selectedSender != null) {
-                        Text("${selectedMessages.size} pesan", fontSize = 11.sp, color = Color.White.copy(alpha = 0.8f))
+                    if (viewMode == "folder" && selectedFolder != null) {
+                        Text(
+                            "${selectedFolder.messages.size} pesan",
+                            fontSize = 11.sp,
+                            color = Color.White.copy(alpha = 0.8f)
+                        )
                     }
                 }
             }
@@ -902,8 +1042,9 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
                 item {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            if (viewMode == "folder" && selectedSender != null)
-                                "Pesan dari pengirim" else "Pengirim: ${groupedRows.size} • Catatan: ${rows.size}",
+                            if (viewMode == "folder" && selectedFolder != null && selectedFolder.children.isEmpty())
+                                "Pesan dari pengirim"
+                            else "Folder: ${archiveFolders.size} • Catatan: ${rows.size}",
                             modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold
                         )
                         TextButton(enabled = rows.isNotEmpty(), onClick = { confirmClear = true }) {
@@ -918,48 +1059,64 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
                             "Pesan baru yang muncul sebagai notifikasi WhatsApp akan tercatat di sini jika preview notifikasi menampilkan isi pesan."
                         )
                     }
-                } else if (viewMode == "folder" && selectedSender != null) {
-                    items(selectedMessages, key = { it.id }) { row ->
+                } else if (viewMode == "folder" && selectedFolder != null && selectedFolder.children.isEmpty()) {
+                    items(selectedFolder.messages, key = { it.id }) { row ->
                         ArchivedMessageCard(row)
                     }
+                } else if (viewMode == "folder" && selectedFolder != null) {
+                    items(selectedFolder.children, key = { it.key }) { child ->
+                        ArchiveFolderCard(
+                            folder = child,
+                            trailingIcon = Icons.Default.ChevronRight,
+                            onClick = { selectedFolderKey = child.key }
+                        )
+                    }
+                } else if (viewMode == "folder") {
+                    items(archiveFolders, key = { it.key }) { folder ->
+                        ArchiveFolderCard(
+                            folder = folder,
+                            trailingIcon = Icons.Default.ChevronRight,
+                            onClick = { selectedFolderKey = folder.key }
+                        )
+                    }
                 } else {
-                    items(groupedRows, key = { it.first }) { (sender, messages) ->
-                        val expanded = sender in expandedSenders
-                        Card(
-                            modifier = Modifier.fillMaxWidth().combinedClickable(
+                    items(archiveFolders, key = { it.key }) { folder ->
+                        val expanded = folder.key in expandedFolders
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ArchiveFolderCard(
+                                folder = folder,
+                                trailingIcon = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                                 onClick = {
-                                    if (viewMode == "folder") selectedSender = sender
-                                    else if (expanded) expandedSenders.remove(sender)
-                                    else expandedSenders.add(sender)
+                                    if (expanded) expandedFolders.remove(folder.key)
+                                    else expandedFolders.add(folder.key)
                                 }
                             )
-                        ) {
-                            Column(Modifier.fillMaxWidth().padding(14.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        Icons.Default.Folder, contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp)
-                                    )
-                                    Spacer(Modifier.width(12.dp))
-                                    Column(Modifier.weight(1f)) {
-                                        Text(sender, fontWeight = FontWeight.SemiBold)
-                                        Text(
-                                            "${messages.size} pesan • Terakhir ${SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(Date(messages.first().receivedAt))}",
-                                            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                            if (expanded) {
+                                if (folder.children.isNotEmpty()) {
+                                    folder.children.forEach { child ->
+                                        val childExpanded = child.key in expandedFolders
+                                        ArchiveFolderCard(
+                                            folder = child,
+                                            trailingIcon = if (childExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                            onClick = {
+                                                if (childExpanded) expandedFolders.remove(child.key)
+                                                else expandedFolders.add(child.key)
+                                            },
+                                            modifier = Modifier.padding(start = 24.dp)
                                         )
+                                        if (childExpanded) {
+                                            Column(
+                                                modifier = Modifier.padding(start = 24.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                child.messages.forEach { message -> ArchivedMessageCard(message) }
+                                            }
+                                        }
                                     }
-                                    Icon(
-                                        if (viewMode == "folder") Icons.Default.ChevronRight
-                                        else if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                        contentDescription = if (viewMode == "folder") "Buka folder"
-                                            else if (expanded) "Tutup folder" else "Buka folder"
-                                    )
-                                }
-                                if (viewMode == "expand" && expanded) {
-                                    Spacer(Modifier.height(10.dp))
-                                    HorizontalDivider()
-                                    Spacer(Modifier.height(8.dp))
-                                    messages.forEach { message -> ArchivedMessageCard(message) }
+                                } else {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        folder.messages.forEach { message -> ArchivedMessageCard(message) }
+                                    }
                                 }
                             }
                         }
@@ -978,8 +1135,8 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
                 TextButton(onClick = {
                     NotificationArchiveDb(context).use { it.clearAll() }
                     rows.clear()
-                    expandedSenders.clear()
-                    selectedSender = null
+                    expandedFolders.clear()
+                    selectedFolderKey = null
                     confirmClear = false
                 }) { Text("Hapus") }
             },
