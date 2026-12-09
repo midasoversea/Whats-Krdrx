@@ -830,7 +830,7 @@ private fun buildArchiveFolders(rows: List<ArchivedNotification>): List<ArchiveF
 
     // Kenali judul induk jika judul lain diawali nama grup + pemisah anggota.
     val memberSeparator = Regex(
-        "^(?:\\\\s*:\\\\s*|\\\\s*-\\\\s*|\\\\s*[–—]\\\\s*|\\\\s*\\\\(\\\\d+\\\\s+pesan\\\\)\\\\s*:).*",
+        "^(?:\\s*:\\s*|\\s*-\\s*|\\s*[–—]\\s*|\\s*\\(\\d+\\s+pesan\\)\\s*:).*",
         RegexOption.IGNORE_CASE
     )
     val groupNames = distinctTitles.filter { possibleGroup ->
@@ -850,10 +850,10 @@ private fun buildArchiveFolders(rows: List<ArchivedNotification>): List<ArchiveF
 
         var suffix = title.substring(group.length).trim()
         suffix = suffix.replaceFirst(
-            Regex("^\\\\(\\\\d+\\\\s+pesan\\\\)\\\\s*:\\\\s*", RegexOption.IGNORE_CASE), ""
+            Regex("^\\(\\d+\\s+pesan\\)\\s*:\\s*", RegexOption.IGNORE_CASE), ""
         )
-        suffix = suffix.replaceFirst(Regex("^[:\\\\-–—]\\\\s*"), "")
-        suffix = suffix.replaceFirst(Regex("^~\\\\s*"), "")
+        suffix = suffix.replaceFirst(Regex("^[:\\-–—]\\s*"), "")
+        suffix = suffix.replaceFirst(Regex("^~\\s*"), "")
         val member = suffix.trim()
         return if (member.isNotBlank()) group to member else null
     }
