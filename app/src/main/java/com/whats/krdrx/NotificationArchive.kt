@@ -68,7 +68,7 @@ class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats
     fun all(): List<ArchivedNotification> {
         val rows = mutableListOf<ArchivedNotification>()
         readableDatabase.rawQuery(
-            "SELECT id,sender,message,received_at FROM archive ORDER BY received_at DESC LIMIT 500", null
+            "SELECT id,sender,message,received_at FROM archive ORDER BY received_at DESC", null
         ).use { c ->
             while (c.moveToNext()) rows += ArchivedNotification(c.getLong(0), c.getString(1), c.getString(2), c.getLong(3))
         }
