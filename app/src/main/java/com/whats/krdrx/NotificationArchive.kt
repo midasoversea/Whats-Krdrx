@@ -25,8 +25,10 @@ data class ArchivedNotification(
  */
 private fun splitArchiveTitle(title: String): Pair<String, String> {
     val cleanTitle = title.trim().ifBlank { "WhatsApp" }
+    // WhatsApp may format group child titles with or without "~":
+    // "Group (2 pesan): Sender" or "Group: ~ Sender".
     val match = Regex(
-        """^(.*?)(?:\s*\(\d+\s+pesan\))?:\s*~\s*(.+)$""",
+        """^(.+?)(?:\s*\(\d+\s+pesan\))?:\s*(?:~\s*)?(.+)$""",
         RegexOption.IGNORE_CASE
     ).matchEntire(cleanTitle)
 
@@ -39,7 +41,7 @@ private fun splitArchiveTitle(title: String): Pair<String, String> {
     }
 }
 
-class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats_krdrx_archive.db", null, 3) {
+class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats_krdrx_archive.db", null, 4) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE archive (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -68,6 +70,25 @@ class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats
                         "UPDATE archive SET conversation = ?, sender = ? WHERE id = ?",
                         arrayOf(conversation, sender, id)
                     )
+                }
+            }
+            db.execSQL("DROP INDEX IF EXISTS idx_archive_recent")
+            db.execSQL("CREATE INDEX idx_archive_recent ON archive(conversation,sender,received_at)")
+        }
+        if (oldVersion < 4) {
+            // Repair v3 rows where WhatsApp used "Group (N pesan): Sender"
+            // without the tilde. Rows already split correctly remain unchanged.
+            db.rawQuery("SELECT id,conversation FROM archive", null).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(0)
+                    val oldConversation = cursor.getString(1)
+                    val (conversation, sender) = splitArchiveTitle(oldConversation)
+                    if (conversation != oldConversation && sender.isNotBlank()) {
+                        db.execSQL(
+                            "UPDATE archive SET conversation = ?, sender = ? WHERE id = ?",
+                            arrayOf(conversation, sender, id)
+                        )
+                    }
                 }
             }
             db.execSQL("DROP INDEX IF EXISTS idx_archive_recent")
