@@ -65,19 +65,15 @@ import java.util.Locale
 private val WhatsGreen = Color(0xFF25D366)
 private val DarkGreen = Color(0xFF075E54)
 
-/** Canonical key for visually identical chat names (NBSP, zero-width chars, spacing, Unicode form). */
-private fun archiveConversationKey(value: String): String =
-    Normalizer.normalize(value, Normalizer.Form.NFC)
-        .replace(Regex("[\\u200B-\\u200D\\uFEFF]"), "")
-        .replace(Regex("\\s+"), " ")
-        .trim()
-        .lowercase(Locale.ROOT)
-
+/** Canonicalize chat names, including Unicode format controls and compatibility forms. */
 private fun archiveConversationLabel(value: String): String =
-    Normalizer.normalize(value, Normalizer.Form.NFC)
-        .replace(Regex("[\\u200B-\\u200D\\uFEFF]"), "")
-        .replace(Regex("\\s+"), " ")
+    Normalizer.normalize(value, Normalizer.Form.NFKC)
+        .replace(Regex("\\p{Cf}"), "")
+        .replace(Regex("[\\p{Z}\\s]+"), " ")
         .trim()
+
+private fun archiveConversationKey(value: String): String =
+    archiveConversationLabel(value).lowercase(Locale.ROOT)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
