@@ -820,30 +820,51 @@ private data class ParsedArchiveRow(
  * so old database records are handled without a migration.
  */
 private fun buildArchiveFolders(rows: List<ArchivedNotification>): List<ArchiveFolder> {
-    val groupTitlePattern = Regex(
-        "^(.*?)\\s*\\(\\d+\\s+pesan\\):\\s*~\\s*(.+)$",
-        RegexOption.IGNORE_CASE
-    )
-    val parsed = rows.map { row ->
-        val match = groupTitlePattern.matchEntire(row.sender.trim())
-        if (match != null) {
-            ParsedArchiveRow(
-                row = row,
-                groupName = match.groupValues[1].trim().takeIf { it.isNotBlank() },
-                senderName = match.groupValues[2].trim().takeIf { it.isNotBlank() }
-            )
-        } else {
-            ParsedArchiveRow(row, null, null)
+    val normalizedRows = rows.map { it to it.sender.trim() }
+    val distinctTitles = normalizedRows.map { it.second }.filter { it.isNotBlank() }.distinct()
+
+    // Infer a group only when another archived title starts with its exact title
+    // followed by a known WhatsApp group separator.
+    val groupNames = distinctTitles.filter { possibleGroup ->
+        distinctTitles.any { candidate ->
+            candidate.length > possibleGroup.length &&
+                candidate.startsWith(possibleGroup, ignoreCase = true) &&
+                candidate.substring(possibleGroup.length).matches(
+                    Regex("^(?:\\s*:\\s*|\\s*\\(\\d+\\s+pesan\\)\\s*:).*", RegexOption.IGNORE_CASE)
+                )
         }
+    }.sortedByDescending { it.length }
+
+    fun findGroupAndMember(title: String): Pair<String, String>? {
+        val group = groupNames.firstOrNull { candidate ->
+            title.length > candidate.length &&
+                title.startsWith(candidate, ignoreCase = true) &&
+                title.substring(candidate.length).matches(
+                    Regex("^(?:\\s*:\\s*|\\s*\\(\\d+\\s+pesan\\)\\s*:).*", RegexOption.IGNORE_CASE)
+                )
+        } ?: return null
+
+        var suffix = title.substring(group.length).trim()
+        suffix = suffix.replaceFirst(
+            Regex("^\\(\\d+\\s+pesan\\)\\s*:\\s*", RegexOption.IGNORE_CASE),
+            ""
+        )
+        suffix = suffix.replaceFirst(Regex("^:\\s*"), "")
+        suffix = suffix.replaceFirst(Regex("^~\\s*"), "")
+        val member = suffix.trim()
+        return if (member.isNotBlank()) group to member else null
     }
 
-    val groupNames = parsed.mapNotNull { it.groupName }.toSet()
-    val folders = mutableListOf<ArchiveFolder>()
+    val parsed = normalizedRows.map { (row, title) ->
+        val relation = findGroupAndMember(title)
+        ParsedArchiveRow(row, relation?.first, relation?.second)
+    }
 
+    val folders = mutableListOf<ArchiveFolder>()
     groupNames.forEach { groupName ->
         val memberFolders = parsed
-            .filter { it.groupName == groupName && it.senderName != null }
-            .groupBy { it.senderName!! }
+            .filter { it.groupName.equals(groupName, ignoreCase = true) && it.senderName != null }
+            .groupBy { it.senderName!!.trim() }
             .map { (sender, entries) ->
                 val messages = entries.map { it.row }.sortedByDescending { it.receivedAt }
                 ArchiveFolder(
@@ -853,11 +874,8 @@ private fun buildArchiveFolders(rows: List<ArchivedNotification>): List<ArchiveF
                 )
             }
 
-        // Older/group-summary notifications may contain only the group title.
-        // Keep those messages under the group instead of creating a duplicate
-        // top-level folder with the same name.
         val groupOnlyMessages = parsed
-            .filter { it.groupName == null && it.row.sender.trim() == groupName }
+            .filter { it.groupName == null && it.row.sender.trim().equals(groupName, ignoreCase = true) }
             .map { it.row }
             .sortedByDescending { it.receivedAt }
 
@@ -883,7 +901,11 @@ private fun buildArchiveFolders(rows: List<ArchivedNotification>): List<ArchiveF
     }
 
     parsed
-        .filter { it.groupName == null && it.row.sender.trim() !in groupNames }
+        .filter { parsedRow ->
+            parsedRow.groupName == null && groupNames.none { group ->
+                parsedRow.row.sender.trim().equals(group, ignoreCase = true)
+            }
+        }
         .groupBy { it.row.sender.trim().ifBlank { "WhatsApp" } }
         .forEach { (sender, entries) ->
             val messages = entries.map { it.row }.sortedByDescending { it.receivedAt }
