@@ -858,14 +858,20 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
         selectedConversation = null
     }
 
-    // Keep the original sender grouping for Expand / Collapse.
-    val groupedRows = rows.groupBy { it.sender }
+    // Hide only the generic "WhatsApp" conversation from both archive modes.
+    // The original rows remain untouched in memory and SQLite.
+    val visibleRows = rows.filterNot {
+        archiveConversationKey(it.conversation) == "whatsapp"
+    }
+
+    // Keep the original sender grouping for Expand / Collapse, using visible rows only.
+    val groupedRows = visibleRows.groupBy { it.sender }
         .map { (sender, messages) -> sender to messages.sortedByDescending { it.receivedAt } }
         .sortedByDescending { it.second.firstOrNull()?.receivedAt ?: 0L }
 
     // Folder biasa groups by a canonical conversation key, not raw notification text.
     // This merges names that only differ by invisible Unicode characters or whitespace.
-    val conversationFolders = rows.groupBy { archiveConversationKey(it.conversation) }
+    val conversationFolders = visibleRows.groupBy { archiveConversationKey(it.conversation) }
         .map { (conversationKey, messages) ->
             val label = messages
                 .map { archiveConversationLabel(it.conversation) }
@@ -882,7 +888,7 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
             )
         }
         .sortedByDescending { it.third.firstOrNull()?.receivedAt ?: 0L }
-    val selectedConversationMessages = rows
+    val selectedConversationMessages = visibleRows
         .filter { archiveConversationKey(it.conversation) == selectedConversation }
         .sortedByDescending { it.receivedAt }
     val folderHeader = conversationFolders
@@ -947,7 +953,7 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
                             if (viewMode == "folder" && selectedConversation != null) {
                                 "Daftar pesan"
                             } else {
-                                "Grup: ${conversationFolders.size} • Catatan: ${rows.size}"
+                                "Grup: ${conversationFolders.size} • Catatan: ${visibleRows.size}"
                             },
                             modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold
                         )
@@ -956,11 +962,15 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
                         }
                     }
                 }
-                if (rows.isEmpty()) {
+                if (visibleRows.isEmpty()) {
                     item {
                         InfoCard(
-                            "Belum ada catatan",
-                            "Pesan baru yang muncul sebagai notifikasi WhatsApp akan tercatat di sini jika preview notifikasi menampilkan isi pesan."
+                            if (rows.isEmpty()) "Belum ada catatan" else "Tidak ada arsip yang ditampilkan",
+                            if (rows.isEmpty()) {
+                                "Pesan baru yang muncul sebagai notifikasi WhatsApp akan tercatat di sini jika preview notifikasi menampilkan isi pesan."
+                            } else {
+                                "Tidak ada arsip yang memenuhi filter tampilan. Data asli tetap tersimpan di perangkat."
+                            }
                         )
                     }
                 } else if (viewMode == "folder") {
