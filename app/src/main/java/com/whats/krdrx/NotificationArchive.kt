@@ -26,7 +26,7 @@ data class ArchivedNotification(
 private fun splitArchiveTitle(title: String): Pair<String, String> {
     val cleanTitle = title.trim().ifBlank { "WhatsApp" }
     val match = Regex(
-        """^(.*?)(?:\\s*\\(\\d+\\s+pesan\\))?:\\s*~\\s*(.+)$""",
+        """^(.*?)(?:\s*\(\d+\s+pesan\))?:\s*~\s*(.+)$""",
         RegexOption.IGNORE_CASE
     ).matchEntire(cleanTitle)
 
