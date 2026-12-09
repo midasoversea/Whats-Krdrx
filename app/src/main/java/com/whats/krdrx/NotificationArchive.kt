@@ -11,12 +11,35 @@ import android.service.notification.StatusBarNotification
 
 data class ArchivedNotification(
     val id: Long,
+    val conversation: String,
     val sender: String,
     val message: String,
     val receivedAt: Long
 )
 
-class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats_krdrx_archive.db", null, 2) {
+/**
+ * WhatsApp group child notifications can use a title such as:
+ * "Group name (6 pesan): ~ Sender".
+ * Store the conversation and sender separately so Folder biasa can nest
+ * sender folders under the parent group folder.
+ */
+private fun splitArchiveTitle(title: String): Pair<String, String> {
+    val cleanTitle = title.trim().ifBlank { "WhatsApp" }
+    val match = Regex(
+        """^(.*?)(?:\\s*\\(\\d+\\s+pesan\\))?:\\s*~\\s*(.+)$""",
+        RegexOption.IGNORE_CASE
+    ).matchEntire(cleanTitle)
+
+    val conversation = match?.groupValues?.getOrNull(1)?.trim().orEmpty()
+    val sender = match?.groupValues?.getOrNull(2)?.trim().orEmpty()
+    return if (conversation.isNotBlank() && sender.isNotBlank()) {
+        conversation to sender
+    } else {
+        cleanTitle to cleanTitle
+    }
+}
+
+class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats_krdrx_archive.db", null, 3) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE archive (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -24,21 +47,39 @@ class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats
             message TEXT NOT NULL,
             received_at INTEGER NOT NULL,
             fingerprint TEXT NOT NULL UNIQUE,
-            package_name TEXT NOT NULL DEFAULT ''
+            package_name TEXT NOT NULL DEFAULT '',
+            conversation TEXT NOT NULL DEFAULT ''
         )""")
-        db.execSQL("CREATE INDEX idx_archive_recent ON archive(sender,message,package_name,received_at)")
+        db.execSQL("CREATE INDEX idx_archive_recent ON archive(conversation,sender,received_at)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
             db.execSQL("ALTER TABLE archive ADD COLUMN package_name TEXT NOT NULL DEFAULT ''")
-            db.execSQL("CREATE INDEX IF NOT EXISTS idx_archive_recent ON archive(sender,message,package_name,received_at)")
+        }
+        if (oldVersion < 3) {
+            db.execSQL("ALTER TABLE archive ADD COLUMN conversation TEXT NOT NULL DEFAULT ''")
+            db.rawQuery("SELECT id,sender FROM archive", null).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(0)
+                    val oldTitle = cursor.getString(1)
+                    val (conversation, sender) = splitArchiveTitle(oldTitle)
+                    db.execSQL(
+                        "UPDATE archive SET conversation = ?, sender = ? WHERE id = ?",
+                        arrayOf(conversation, sender, id)
+                    )
+                }
+            }
+            db.execSQL("DROP INDEX IF EXISTS idx_archive_recent")
+            db.execSQL("CREATE INDEX idx_archive_recent ON archive(conversation,sender,received_at)")
         }
     }
 
-    fun add(sender: String, message: String, time: Long, packageName: String) {
+    fun add(title: String, message: String, time: Long, packageName: String) {
         if (message.isBlank()) return
+        val (conversation, sender) = splitArchiveTitle(title.take(250))
         val safeSender = sender.take(250)
+        val safeConversation = conversation.take(250)
         val safeMessage = message.take(4000)
         val db = writableDatabase
         db.beginTransaction()
@@ -47,16 +88,16 @@ class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats
             // Suppress identical sender + body events arriving within 60 seconds.
             val duplicate = db.rawQuery(
                 """SELECT 1 FROM archive
-                   WHERE sender = ? AND message = ? AND package_name = ?
+                   WHERE sender = ? AND conversation = ? AND message = ? AND package_name = ?
                      AND received_at BETWEEN ? AND ?
                    LIMIT 1""",
-                arrayOf(safeSender, safeMessage, packageName, (time - 60_000L).toString(), (time + 2_000L).toString())
+                arrayOf(safeSender, safeConversation, safeMessage, packageName, (time - 60_000L).toString(), (time + 2_000L).toString())
             ).use { it.moveToFirst() }
             if (!duplicate) {
-                val fingerprint = "$packageName|$time|$safeSender|$safeMessage".hashCode().toString()
+                val fingerprint = "$packageName|$time|$safeConversation|$safeSender|$safeMessage".hashCode().toString()
                 db.execSQL(
-                    "INSERT OR IGNORE INTO archive(sender,message,received_at,fingerprint,package_name) VALUES(?,?,?,?,?)",
-                    arrayOf(safeSender, safeMessage, time, fingerprint, packageName)
+                    "INSERT OR IGNORE INTO archive(sender,message,received_at,fingerprint,package_name,conversation) VALUES(?,?,?,?,?,?)",
+                    arrayOf(safeSender, safeMessage, time, fingerprint, packageName, safeConversation)
                 )
             }
             db.setTransactionSuccessful()
@@ -68,9 +109,11 @@ class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats
     fun all(): List<ArchivedNotification> {
         val rows = mutableListOf<ArchivedNotification>()
         readableDatabase.rawQuery(
-            "SELECT id,sender,message,received_at FROM archive ORDER BY received_at DESC", null
+            "SELECT id,conversation,sender,message,received_at FROM archive ORDER BY received_at DESC", null
         ).use { c ->
-            while (c.moveToNext()) rows += ArchivedNotification(c.getLong(0), c.getString(1), c.getString(2), c.getLong(3))
+            while (c.moveToNext()) {
+                rows += ArchivedNotification(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getLong(4))
+            }
         }
         return rows
     }
