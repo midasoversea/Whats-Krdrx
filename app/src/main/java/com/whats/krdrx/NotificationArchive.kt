@@ -83,13 +83,13 @@ private val callStatusPattern = Regex(
 )
 
 private val messageCountSummaryPatterns = listOf(
-    Regex("""(?iu)^\s*\\d+\s+(?:pesan|messages?)\s+(?:baru|new)\s*$"""),
-    Regex("""(?iu)^\s*(?:\\d+\s+)?(?:new\s+)?messages?(?:\s+from\s+\\d+\s+chats?)?\s*$"""),
-    Regex("""(?iu)^\s*\\d+\s+pesan(?:\s+dari\s+\\d+\s+chat)?\s*$""")
+    Regex("""(?iu)^\s*\d+\s+(?:pesan|messages?)\s+(?:baru|new)\s*$"""),
+    Regex("""(?iu)^\s*(?:\d+\s+)?(?:new\s+)?messages?(?:\s+from\s+\d+\s+chats?)?\s*$"""),
+    Regex("""(?iu)^\s*\d+\s+pesan(?:\s+dari\s+\d+\s+chat)?\s*$""")
 )
 
 private fun normalizeNotificationText(value: String): String =
-    value.replace(Regex("\s+"), " ").trim()
+    value.replace(Regex("\\s+"), " ").trim()
 
 private fun isGenericWhatsAppTitle(title: String): Boolean =
     normalizeNotificationText(title).equals("WhatsApp", ignoreCase = true)
