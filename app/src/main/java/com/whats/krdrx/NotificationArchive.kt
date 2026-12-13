@@ -107,6 +107,8 @@ private val messageCountSummaryPatterns = listOf(
     Regex("""(?iu)^\s*\d+\s+(?:pesan|messages?)\s+(?:baru|new)\s*$"""),
     Regex("""(?iu)^\s*(?:\d+\s+)?(?:new\s+)?messages?(?:\s+from\s+\d+\s+chats?)?\s*$"""),
     Regex("""(?iu)^\s*\d+\s+pesan(?:\s+dari\s+\d+\s+chat)?\s*$""")
+    ,Regex("""(?iu)^\s*pesan\s+baru\s+dari\s+\d+\s+chat(?:\s+baru)?\s*$""")
+    ,Regex("""(?iu)^\s*new\s+messages?\s+from\s+\d+\s+chats?\s*$""")
 )
 
 private fun normalizeNotificationText(value: String): String =
