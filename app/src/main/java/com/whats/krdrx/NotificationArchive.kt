@@ -79,17 +79,17 @@ class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats
 }
 
 private val callStatusPattern = Regex(
-    """(?iu)(panggilan|telepon|video\\s*call|berdering|memanggil|ringing|calling|missed\\s*call)"""
+    """(?iu)(panggilan|telepon|video\s*call|berdering|memanggil|ringing|calling|missed\s*call)"""
 )
 
 private val messageCountSummaryPatterns = listOf(
-    Regex("""(?iu)^\\s*\\d+\\s+(?:pesan|messages?)\\s+(?:baru|new)\\s*$"""),
-    Regex("""(?iu)^\\s*(?:\\d+\\s+)?(?:new\\s+)?messages?(?:\\s+from\\s+\\d+\\s+chats?)?\\s*$"""),
-    Regex("""(?iu)^\\s*\\d+\\s+pesan(?:\\s+dari\\s+\\d+\\s+chat)?\\s*$""")
+    Regex("""(?iu)^\s*\\d+\s+(?:pesan|messages?)\s+(?:baru|new)\s*$"""),
+    Regex("""(?iu)^\s*(?:\\d+\s+)?(?:new\s+)?messages?(?:\s+from\s+\\d+\s+chats?)?\s*$"""),
+    Regex("""(?iu)^\s*\\d+\s+pesan(?:\s+dari\s+\\d+\s+chat)?\s*$""")
 )
 
 private fun normalizeNotificationText(value: String): String =
-    value.replace(Regex("\\s+"), " ").trim()
+    value.replace(Regex("\s+"), " ").trim()
 
 private fun isGenericWhatsAppTitle(title: String): Boolean =
     normalizeNotificationText(title).equals("WhatsApp", ignoreCase = true)
