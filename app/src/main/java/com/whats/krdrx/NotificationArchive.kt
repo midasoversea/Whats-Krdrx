@@ -89,7 +89,11 @@ class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats
         ).use { c ->
             while (c.moveToNext()) rows += ArchivedNotification(c.getLong(0), c.getString(1), c.getString(2), c.getLong(3))
         }
-        return rows
+        // Sembunyikan notifikasi non-chat yang telanjur tersimpan pada versi sebelumnya.
+        return rows.filterNot { row ->
+            isNonChatProcessNotification(row.sender, row.message) ||
+                isMessageCountSummary(row.message)
+        }
     }
 
     fun clearAll() { writableDatabase.delete("archive", null, null) }
