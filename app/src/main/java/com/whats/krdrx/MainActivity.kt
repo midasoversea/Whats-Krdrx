@@ -898,17 +898,17 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
     // Hide only the generic "WhatsApp" conversation from both archive modes.
     // The original rows remain untouched in memory and SQLite.
     val visibleRows = rows.filterNot {
-        archiveConversationKey(it.conversation) == "whatsapp"
+        archiveConversationKey(it.sender) == "whatsapp"
     }
 
     // Expand / Collapse uses a real three-level hierarchy:
     // conversation/group -> sender -> archived messages.
     // Normalize only for grouping; keep original labels and records intact.
     val expandableConversationFolders = visibleRows
-        .groupBy { archiveConversationKey(it.conversation) }
+        .groupBy { archiveConversationKey(it.sender) }
         .map { (conversationKey, messages) ->
             val conversationLabel = messages
-                .map { archiveConversationLabel(it.conversation) }
+                .map { archiveConversationLabel(it.sender) }
                 .filter { it.isNotBlank() }
                 .groupingBy { it }
                 .eachCount()
@@ -924,10 +924,10 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
 
     // Folder biasa groups by a canonical conversation key, not raw notification text.
     // This merges names that only differ by invisible Unicode characters or whitespace.
-    val conversationFolders = visibleRows.groupBy { archiveConversationKey(it.conversation) }
+    val conversationFolders = visibleRows.groupBy { archiveConversationKey(it.sender) }
         .map { (conversationKey, messages) ->
             val label = messages
-                .map { archiveConversationLabel(it.conversation) }
+                .map { archiveConversationLabel(it.sender) }
                 .filter { it.isNotBlank() }
                 .groupingBy { it }
                 .eachCount()
@@ -942,7 +942,7 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
         }
         .sortedByDescending { it.third.firstOrNull()?.receivedAt ?: 0L }
     val selectedConversationMessages = visibleRows
-        .filter { archiveConversationKey(it.conversation) == selectedConversation }
+        .filter { archiveConversationKey(it.sender) == selectedConversation }
         .sortedByDescending { it.receivedAt }
     val folderHeader = conversationFolders
         .firstOrNull { it.first == selectedConversation }
@@ -1246,7 +1246,9 @@ private fun ArchivedMessageCard(row: ArchivedNotification) {
                 leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
                 onClick = {
                     menuOpen = false
-                    copyToClipboard(context, "Pesan", row.message)
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Pesan", row.message))
+                    Toast.makeText(context, "Pesan disalin", Toast.LENGTH_SHORT).show()
                 }
             )
         }
@@ -1278,7 +1280,6 @@ private fun SimpleScreen(title: String, description: String, modifier: Modifier 
     }
 }
 
-@Composable
 @Composable
 private fun SettingsScreen(
     darkMode: Boolean,
@@ -1359,25 +1360,6 @@ private fun SettingsScreen(
                     }
                 }
             }
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Created by: ", color = MaterialTheme.colorScheme.onSurface)
-            Text(
-                text = "krdrx",
-                color = MaterialTheme.colorScheme.primary,
-                style = MaterialTheme.typography.bodyMedium.copy(textDecoration = TextDecoration.Underline),
-                modifier = Modifier.clickable {
-                    val whatsappUri = Uri.parse("https://wa.me/6282235228898")
-                    runCatching {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, whatsappUri))
-                    }.onFailure {
-                        Toast.makeText(context, "Tidak ada aplikasi untuk membuka tautan WhatsApp.", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            )
         }
     }
 }
