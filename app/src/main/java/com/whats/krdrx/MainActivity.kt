@@ -1002,7 +1002,36 @@ private fun SettingsScreen(darkMode: Boolean, onToggleTheme: () -> Unit, modifie
                 }
             }
             Spacer(Modifier.height(18.dp))
-            Text("Whats-Krdrx • 0.0.1", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), fontSize = 12.sp)
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                    Text("About", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                    Spacer(Modifier.height(10.dp))
+                    Text("Whats-Krdrx-v0.0.1", fontSize = 13.sp)
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Developed by: ", fontSize = 13.sp)
+                        Text(
+                            text = "krdrx",
+                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                textDecoration = TextDecoration.Underline
+                            ),
+                            modifier = Modifier.clickable {
+                                val whatsappUri = Uri.parse("https://wa.me/6282235228898")
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, whatsappUri))
+                                }.onFailure {
+                                    Toast.makeText(
+                                        context,
+                                        "Tidak ada aplikasi untuk membuka tautan WhatsApp.",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                        )
+                    }
+                }
+            }
         }
 
         Row(
