@@ -134,7 +134,7 @@ private fun isCallStatusNotification(title: String, message: String): Boolean {
 }
 
 private val nonChatProcessPattern = Regex(
-    """(?iu)(menghapus\\s+obrolan\\s+terpilih|deleting\\s+(?:selected\\s+)?chats?|menghapus\\s+(?:chat|percakapan)|deleting\\s+conversation)"""
+    """(?iu)(menghapus\s+obrolan\s+terpilih|deleting\s+(?:selected\s+)?chats?|menghapus\s+(?:chat|percakapan)|deleting\s+conversation)"""
 )
 
 private fun isNonChatProcessNotification(title: String, message: String): Boolean {
