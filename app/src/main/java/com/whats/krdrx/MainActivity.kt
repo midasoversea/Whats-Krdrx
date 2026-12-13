@@ -69,6 +69,17 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+import java.text.Normalizer
+
+private fun archiveConversationLabel(value: String): String =
+    Normalizer.normalize(value, Normalizer.Form.NFKC)
+        .replace(Regex("\\p{Cf}"), "")
+        .replace(Regex("[\\p{Z}\\s]+"), " ")
+        .trim()
+
+private fun archiveConversationKey(value: String): String =
+    archiveConversationLabel(value).lowercase(Locale.ROOT)
+
 private val WhatsGreen = Color(0xFF25D366)
 private val DarkGreen = Color(0xFF075E54)
 
@@ -159,11 +170,14 @@ private fun WhatsKrdrxTheme(darkMode: Boolean, content: @Composable () -> Unit) 
 @Composable
 private fun WhatsKrdrxApp(darkMode: Boolean, onToggleTheme: () -> Unit) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    var dashboard by remember { mutableStateOf(DashboardState()) }
+    val context = LocalContext.current
+    val archivePrefs = remember { context.getSharedPreferences("whats_krdrx_prefs", Context.MODE_PRIVATE) }
+    var archiveViewMode by remember {
+        mutableStateOf(archivePrefs.getString("archive_view_mode", "folder") ?: "folder")
+    }
     val tabs = listOf(
-        Triple(Icons.Default.Dashboard, "Dasbor", "Dasbor"),
-        Triple(Icons.Default.Image, "Status", "Status"),
-        Triple(Icons.Default.Notifications, "Pesan", "Pesan"),
+        Triple(Icons.Default.Mail, "Pesan", "Pesan"),
+        Triple(Icons.Default.Image, "Media", "Media"),
         Triple(Icons.Default.Build, "Tools", "Tools"),
         Triple(Icons.Default.Settings, "Setelan", "Settings")
     )
@@ -207,16 +221,19 @@ private fun WhatsKrdrxApp(darkMode: Boolean, onToggleTheme: () -> Unit) {
         }
     ) { padding ->
         when (tab) {
-            0 -> DashboardScreen(
-                state = dashboard,
-                onStateChange = { dashboard = it },
-                onOpenTab = { tab = it },
+            0 -> NotificationArchiveScreen(archiveViewMode, Modifier.padding(padding))
+            1 -> StatusDownloaderScreen(Modifier.padding(padding))
+            2 -> StatusOptimizerScreen(Modifier.padding(padding))
+            else -> SettingsScreen(
+                darkMode = darkMode,
+                onToggleTheme = onToggleTheme,
+                archiveViewMode = archiveViewMode,
+                onArchiveViewModeChange = { mode ->
+                    archiveViewMode = mode
+                    archivePrefs.edit().putString("archive_view_mode", mode).apply()
+                },
                 modifier = Modifier.padding(padding)
             )
-            1 -> StatusDownloaderScreen(Modifier.padding(padding))
-            2 -> NotificationArchiveScreen(Modifier.padding(padding))
-            3 -> SimpleScreen("WhatsApp Tools", "Modul alat bantu tambahan akan dikembangkan setelah dua fitur utama stabil.", Modifier.padding(padding))
-            else -> SettingsScreen(darkMode, onToggleTheme, Modifier.padding(padding))
         }
     }
 }
@@ -835,12 +852,15 @@ private fun formatVideoTime(milliseconds: Int): String {
 }
 
 @Composable
-private fun NotificationArchiveScreen(modifier: Modifier = Modifier) {
+private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     var access by remember { mutableStateOf(isNotificationAccessEnabled(context)) }
     val rows = remember { mutableStateListOf<ArchivedNotification>() }
     var confirmClear by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
+    var selectedConversation by rememberSaveable { mutableStateOf<String?>(null) }
+    val expandedConversations = remember { mutableStateListOf<String>() }
+    val expandedSenders = remember { mutableStateListOf<String>() }
     val scope = rememberCoroutineScope()
 
     fun refresh() {
@@ -856,6 +876,9 @@ private fun NotificationArchiveScreen(modifier: Modifier = Modifier) {
                     rows.clear()
                     rows.addAll(it)
                 }
+                latest.onFailure {
+                    Toast.makeText(context, "Arsip notifikasi gagal dibaca.", Toast.LENGTH_LONG).show()
+                }
             } finally {
                 refreshing = false
             }
@@ -863,20 +886,96 @@ private fun NotificationArchiveScreen(modifier: Modifier = Modifier) {
     }
 
     LaunchedEffect(Unit) { refresh() }
+    LaunchedEffect(viewMode) {
+        selectedConversation = null
+        expandedConversations.clear()
+        expandedSenders.clear()
+    }
+    BackHandler(enabled = viewMode == "folder" && selectedConversation != null) {
+        selectedConversation = null
+    }
+
+    // Hide only the generic "WhatsApp" conversation from both archive modes.
+    // The original rows remain untouched in memory and SQLite.
+    val visibleRows = rows.filterNot {
+        archiveConversationKey(it.conversation) == "whatsapp"
+    }
+
+    // Expand / Collapse uses a real three-level hierarchy:
+    // conversation/group -> sender -> archived messages.
+    // Normalize only for grouping; keep original labels and records intact.
+    val expandableConversationFolders = visibleRows
+        .groupBy { archiveConversationKey(it.conversation) }
+        .map { (conversationKey, messages) ->
+            val conversationLabel = messages
+                .map { archiveConversationLabel(it.conversation) }
+                .filter { it.isNotBlank() }
+                .groupingBy { it }
+                .eachCount()
+                .maxByOrNull { it.value }
+                ?.key ?: "WhatsApp"
+            Triple(
+                conversationKey,
+                conversationLabel,
+                messages.sortedByDescending { it.receivedAt }
+            )
+        }
+        .sortedByDescending { it.third.firstOrNull()?.receivedAt ?: 0L }
+
+    // Folder biasa groups by a canonical conversation key, not raw notification text.
+    // This merges names that only differ by invisible Unicode characters or whitespace.
+    val conversationFolders = visibleRows.groupBy { archiveConversationKey(it.conversation) }
+        .map { (conversationKey, messages) ->
+            val label = messages
+                .map { archiveConversationLabel(it.conversation) }
+                .filter { it.isNotBlank() }
+                .groupingBy { it }
+                .eachCount()
+                .maxByOrNull { it.value }
+                ?.key
+                ?: "WhatsApp"
+            Triple(
+                conversationKey,
+                label,
+                messages.sortedByDescending { it.receivedAt }
+            )
+        }
+        .sortedByDescending { it.third.firstOrNull()?.receivedAt ?: 0L }
+    val selectedConversationMessages = visibleRows
+        .filter { archiveConversationKey(it.conversation) == selectedConversation }
+        .sortedByDescending { it.receivedAt }
+    val folderHeader = conversationFolders
+        .firstOrNull { it.first == selectedConversation }
+        ?.second
+        ?: "Arsip Notifikasi"
 
     Column(modifier.fillMaxSize().padding(16.dp)) {
         Row(
-            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(DarkGreen).padding(horizontal = 12.dp, vertical = 4.dp),
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                .background(DarkGreen).padding(horizontal = 12.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text("Arsip Notifikasi", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
-            IconButton(onClick = { refresh() }, enabled = !refreshing) {
-                if (refreshing) {
-                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = Color.White)
-                } else {
-                    Icon(Icons.Default.Refresh, null, tint = Color.White)
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                if (viewMode == "folder" && selectedConversation != null) {
+                    IconButton(onClick = { selectedConversation = null }) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = "Kembali", tint = Color.White)
+                    }
                 }
+                Column {
+                    Text(
+                        if (viewMode == "folder") folderHeader else "Arsip Notifikasi",
+                        fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White
+                    )
+                    if (viewMode == "folder" && selectedConversation != null) {
+                        Text("${selectedConversationMessages.size} pesan", fontSize = 11.sp, color = Color.White.copy(alpha = 0.8f))
+                    }
+                }
+            }
+            IconButton(onClick = { refresh() }, enabled = !refreshing) {
+                if (refreshing) CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = Color.White
+                ) else Icon(Icons.Default.Refresh, null, tint = Color.White)
             }
         }
         Spacer(Modifier.height(12.dp))
@@ -903,29 +1002,187 @@ private fun NotificationArchiveScreen(modifier: Modifier = Modifier) {
             ) {
                 item {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Catatan tersimpan: ${rows.size}", modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-                        TextButton(enabled = rows.isNotEmpty(), onClick = { confirmClear = true }) { Text("Hapus semua") }
+                        Text(
+                            if (viewMode == "folder" && selectedConversation != null) {
+                                "Daftar pesan"
+                            } else {
+                                "Grup: ${conversationFolders.size} • Catatan: ${visibleRows.size}"
+                            },
+                            modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold
+                        )
+                        TextButton(enabled = rows.isNotEmpty(), onClick = { confirmClear = true }) {
+                            Text("Hapus semua")
+                        }
                     }
                 }
-                if (rows.isEmpty()) {
+                if (visibleRows.isEmpty()) {
                     item {
                         InfoCard(
-                            "Belum ada catatan",
-                            "Pesan baru yang muncul sebagai notifikasi WhatsApp akan tercatat di sini jika preview notifikasi menampilkan isi pesan."
+                            if (rows.isEmpty()) "Belum ada catatan" else "Tidak ada arsip yang ditampilkan",
+                            if (rows.isEmpty()) {
+                                "Pesan baru yang muncul sebagai notifikasi WhatsApp akan tercatat di sini jika preview notifikasi menampilkan isi pesan."
+                            } else {
+                                "Tidak ada arsip yang memenuhi filter tampilan. Data asli tetap tersimpan di perangkat."
+                            }
                         )
                     }
-                } else {
-                    items(rows, key = { it.id }) { row ->
-                        Card {
-                            Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(row.sender, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                    Text(SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(Date(row.receivedAt)), fontSize = 10.sp)
+                } else if (viewMode == "folder") {
+                    when {
+                        selectedConversation == null -> {
+                            items(conversationFolders, key = { it.first }) { (conversationKey, conversation, messages) ->
+                                Card(
+                                    modifier = Modifier.fillMaxWidth().combinedClickable(
+                                        onClick = {
+                                            selectedConversation = conversationKey
+                                        }
+                                    )
+                                ) {
+                                    Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                Icons.Default.Folder, contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp)
+                                            )
+                                            Spacer(Modifier.width(12.dp))
+                                            Column(Modifier.weight(1f)) {
+                                                Text(conversation, fontWeight = FontWeight.SemiBold)
+                                                Text(
+                                                    "${messages.size} pesan • Terakhir ${SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(Date(messages.first().receivedAt))}",
+                                                    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            Icon(Icons.Default.ChevronRight, contentDescription = "Buka folder")
+                                        }
+                                    }
                                 }
-                                Spacer(Modifier.height(5.dp))
-                                Text(row.message, fontSize = 14.sp)
-                                Spacer(Modifier.height(4.dp))
-                                Text("Sumber: notifikasi Android", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f))
+                            }
+                        }
+                        else -> {
+                            items(selectedConversationMessages, key = { it.id }) { row ->
+                                ArchivedMessageCard(row)
+                            }
+                        }
+                    }
+                } else {
+                    // Parent conversation folders are rendered first. Sender folders
+                    // are only composed inside an expanded parent, so they cannot appear
+                    // as sibling/top-level folders while the group is collapsed.
+                    items(expandableConversationFolders, key = { it.first }) { (conversationKey, conversation, messages) ->
+                        val conversationExpanded = conversationKey in expandedConversations
+                        // Some archived rows have no separately identified sender:
+                        // the parser stores the conversation title in both fields.
+                        // Do not render that same group name as a child sender folder.
+                        val groupLevelMessages = messages
+                            .filter { archiveConversationKey(it.sender) == conversationKey }
+                            .sortedByDescending { it.receivedAt }
+
+                        val senderFolders = messages
+                            .filter { archiveConversationKey(it.sender) != conversationKey }
+                            .groupBy { archiveConversationKey(it.sender) }
+                            .map { (senderKey, senderMessages) ->
+                                val senderLabel = senderMessages.firstOrNull()?.sender?.let(::archiveConversationLabel)
+                                    ?.ifBlank { "Pengirim tidak diketahui" }
+                                    ?: "Pengirim tidak diketahui"
+                                Triple(
+                                    senderKey,
+                                    senderLabel,
+                                    senderMessages.sortedByDescending { it.receivedAt }
+                                )
+                            }
+                            .sortedByDescending { it.third.firstOrNull()?.receivedAt ?: 0L }
+
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().combinedClickable(
+                                        onClick = {
+                                            if (conversationExpanded) {
+                                                expandedConversations.remove(conversationKey)
+                                                // A collapsed parent also closes its child folders.
+                                                expandedSenders.removeAll {
+                                                    it.startsWith("$conversationKey::")
+                                                }
+                                            } else {
+                                                expandedConversations.add(conversationKey)
+                                            }
+                                        }
+                                    ),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Default.Folder, contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp)
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(conversation, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            "${messages.size} pesan • Terakhir ${SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(Date(messages.first().receivedAt))}",
+                                            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Icon(
+                                        if (conversationExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                        contentDescription = if (conversationExpanded) "Tutup grup" else "Buka grup"
+                                    )
+                                }
+
+                                if (conversationExpanded) {
+                                    Spacer(Modifier.height(10.dp))
+                                    HorizontalDivider()
+                                    Spacer(Modifier.height(8.dp))
+                                    // Messages without a distinct sender stay directly under
+                                    // the expanded group; they are never wrapped in a duplicate
+                                    // child folder bearing the same name as the parent group.
+                                    groupLevelMessages.forEach { message -> ArchivedMessageCard(message) }
+
+                                    senderFolders.forEach { (senderKey, sender, senderMessages) ->
+                                        val childStateKey = "$conversationKey::$senderKey"
+                                        val senderExpanded = childStateKey in expandedSenders
+                                        Card(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 22.dp, top = 4.dp, bottom = 4.dp)
+                                        ) {
+                                            Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth().combinedClickable(
+                                                        onClick = {
+                                                            if (senderExpanded) expandedSenders.remove(childStateKey)
+                                                            else expandedSenders.add(childStateKey)
+                                                        }
+                                                    ),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Icon(
+                                                        Icons.Default.Folder, contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.secondary,
+                                                        modifier = Modifier.size(24.dp)
+                                                    )
+                                                    Spacer(Modifier.width(10.dp))
+                                                    Column(Modifier.weight(1f)) {
+                                                        Text(sender, fontWeight = FontWeight.Medium)
+                                                        Text(
+                                                            "${senderMessages.size} pesan • Terakhir ${SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(Date(senderMessages.first().receivedAt))}",
+                                                            fontSize = 11.sp,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                    Icon(
+                                                        if (senderExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                                        contentDescription = if (senderExpanded) "Tutup pengirim" else "Buka pengirim"
+                                                    )
+                                                }
+                                                if (senderExpanded) {
+                                                    Spacer(Modifier.height(8.dp))
+                                                    HorizontalDivider()
+                                                    Spacer(Modifier.height(8.dp))
+                                                    senderMessages.forEach { message -> ArchivedMessageCard(message) }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -943,11 +1200,56 @@ private fun NotificationArchiveScreen(modifier: Modifier = Modifier) {
                 TextButton(onClick = {
                     NotificationArchiveDb(context).use { it.clearAll() }
                     rows.clear()
+                    expandedConversations.clear()
+                    expandedSenders.clear()
+                    selectedConversation = null
                     confirmClear = false
                 }) { Text("Hapus") }
             },
             dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Batal") } }
         )
+    }
+}
+
+@Composable
+private fun ArchivedMessageCard(row: ArchivedNotification) {
+    val context = LocalContext.current
+    var menuOpen by remember { mutableStateOf(false) }
+    Box {
+        Card(
+            modifier = Modifier.fillMaxWidth().combinedClickable(
+                onClick = {},
+                onLongClick = { menuOpen = true }
+            ),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+        ) {
+            Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(row.sender, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    Text(
+                        SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(Date(row.receivedAt)),
+                        fontSize = 10.sp
+                    )
+                }
+                Spacer(Modifier.height(5.dp))
+                Text(row.message, fontSize = 14.sp)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Sumber: notifikasi Android", fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+                )
+            }
+        }
+        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            DropdownMenuItem(
+                text = { Text("Salin pesan") },
+                leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+                onClick = {
+                    menuOpen = false
+                    copyToClipboard(context, "Pesan", row.message)
+                }
+            )
+        }
     }
 }
 
@@ -977,15 +1279,19 @@ private fun SimpleScreen(title: String, description: String, modifier: Modifier 
 }
 
 @Composable
-private fun SettingsScreen(darkMode: Boolean, onToggleTheme: () -> Unit, modifier: Modifier = Modifier) {
+@Composable
+private fun SettingsScreen(
+    darkMode: Boolean,
+    onToggleTheme: () -> Unit,
+    archiveViewMode: String,
+    onArchiveViewModeChange: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
     val context = LocalContext.current
 
     Column(modifier.fillMaxSize().padding(20.dp)) {
         Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+            modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
         ) {
             Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = DarkGreen) {
                 Text("Pengaturan", modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
@@ -1002,6 +1308,33 @@ private fun SettingsScreen(darkMode: Boolean, onToggleTheme: () -> Unit, modifie
                 }
             }
             Spacer(Modifier.height(18.dp))
+            Text("Arsip notifikasi", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(8.dp))
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                    Text("Mode tampilan arsip", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Pilih cara menampilkan pesan yang dikelompokkan berdasarkan grup atau percakapan.",
+                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = archiveViewMode == "folder", onClick = { onArchiveViewModeChange("folder") })
+                        Column(Modifier.weight(1f)) {
+                            Text("Folder biasa", fontWeight = FontWeight.Medium)
+                            Text("Buka folder ke halaman pesan tersendiri.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = archiveViewMode == "expand", onClick = { onArchiveViewModeChange("expand") })
+                        Column(Modifier.weight(1f)) {
+                            Text("Expand / Collapse", fontWeight = FontWeight.Medium)
+                            Text("Tampilkan pesan langsung di daftar folder.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(18.dp))
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.fillMaxWidth().padding(16.dp)) {
                     Text("About", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
@@ -1013,19 +1346,13 @@ private fun SettingsScreen(darkMode: Boolean, onToggleTheme: () -> Unit, modifie
                         Text(
                             text = "krdrx",
                             color = MaterialTheme.colorScheme.primary,
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                textDecoration = TextDecoration.Underline
-                            ),
+                            style = MaterialTheme.typography.bodyMedium.copy(textDecoration = TextDecoration.Underline),
                             modifier = Modifier.clickable {
                                 val whatsappUri = Uri.parse("https://wa.me/6282235228898")
                                 runCatching {
                                     context.startActivity(Intent(Intent.ACTION_VIEW, whatsappUri))
                                 }.onFailure {
-                                    Toast.makeText(
-                                        context,
-                                        "Tidak ada aplikasi untuk membuka tautan WhatsApp.",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
+                                    Toast.makeText(context, "Tidak ada aplikasi untuk membuka tautan WhatsApp.", Toast.LENGTH_SHORT).show()
                                 }
                             }
                         )
@@ -1033,11 +1360,8 @@ private fun SettingsScreen(darkMode: Boolean, onToggleTheme: () -> Unit, modifie
                 }
             }
         }
-
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 12.dp),
+            modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text("Created by: ", color = MaterialTheme.colorScheme.onSurface)
