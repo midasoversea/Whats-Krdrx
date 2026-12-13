@@ -92,7 +92,15 @@ private fun normalizeNotificationText(value: String): String =
     value.replace(Regex("\\s+"), " ").trim()
 
 private fun isGenericWhatsAppTitle(title: String): Boolean =
-    normalizeNotificationText(title).equals("WhatsApp", ignoreCase = true)
+    Regex("""(?iu)^whatsapp(?:\\s*\\(\\d+\\))?$""")
+        .matches(normalizeNotificationText(title))
+
+private fun isChatMessageNotification(notification: Notification, extras: android.os.Bundle): Boolean {
+    // Terima notifikasi yang diklasifikasikan Android sebagai pesan atau memakai MessagingStyle.
+    return notification.category == Notification.CATEGORY_MESSAGE ||
+        extras.containsKey(Notification.EXTRA_MESSAGES) ||
+        extras.containsKey(Notification.EXTRA_HISTORIC_MESSAGES)
+}
 
 private fun isMessageCountSummary(message: String): Boolean {
     val normalized = normalizeNotificationText(message)
@@ -111,6 +119,9 @@ class WhatsAppNotificationListener : NotificationListenerService() {
 
         val notification = sbn.notification ?: return
         val extras = notification.extras ?: return
+
+        // Arsip hanya menerima notifikasi yang dikenali sebagai pesan chat.
+        if (!isChatMessageNotification(notification, extras)) return
 
         // Tolak kategori panggilan, notifikasi ongoing, dan ringkasan grup Android.
         if (notification.category == Notification.CATEGORY_CALL ||
