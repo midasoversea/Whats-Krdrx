@@ -78,17 +78,72 @@ class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats
     fun clearAll() { writableDatabase.delete("archive", null, null) }
 }
 
+private val callStatusPattern = Regex(
+    """(?iu)(panggilan|telepon|video\\s*call|berdering|memanggil|ringing|calling|missed\\s*call)"""
+)
+
+private val messageCountSummaryPatterns = listOf(
+    Regex("""(?iu)^\\s*\\d+\\s+(?:pesan|messages?)\\s+(?:baru|new)\\s*$"""),
+    Regex("""(?iu)^\\s*(?:\\d+\\s+)?(?:new\\s+)?messages?(?:\\s+from\\s+\\d+\\s+chats?)?\\s*$"""),
+    Regex("""(?iu)^\\s*\\d+\\s+pesan(?:\\s+dari\\s+\\d+\\s+chat)?\\s*$""")
+)
+
+private fun normalizeNotificationText(value: String): String =
+    value.replace(Regex("\\s+"), " ").trim()
+
+private fun isGenericWhatsAppTitle(title: String): Boolean =
+    normalizeNotificationText(title).equals("WhatsApp", ignoreCase = true)
+
+private fun isMessageCountSummary(message: String): Boolean {
+    val normalized = normalizeNotificationText(message)
+    return messageCountSummaryPatterns.any { it.matches(normalized) }
+}
+
+private fun isCallStatusNotification(title: String, message: String): Boolean {
+    val combined = normalizeNotificationText("$title $message")
+    return callStatusPattern.containsMatchIn(combined)
+}
+
 class WhatsAppNotificationListener : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification) {
+        // Hanya proses notifikasi dari WhatsApp pribadi atau WhatsApp Business.
         if (sbn.packageName != "com.whatsapp" && sbn.packageName != "com.whatsapp.w4b") return
-        val extras = sbn.notification?.extras ?: return
-        val sender = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.takeIf { it.isNotBlank() } ?: "WhatsApp"
+
+        val notification = sbn.notification ?: return
+        val extras = notification.extras ?: return
+
+        // Tolak kategori panggilan, notifikasi ongoing, dan ringkasan grup Android.
+        if (notification.category == Notification.CATEGORY_CALL ||
+            notification.category == Notification.CATEGORY_MISSED_CALL
+        ) return
+        if ((notification.flags and Notification.FLAG_ONGOING_EVENT) != 0) return
+        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+
+        // Judul harus mengidentifikasi pengirim/grup, bukan judul aplikasi generik.
+        val sender = extras.getCharSequence(Notification.EXTRA_TITLE)
+            ?.toString()
+            ?.let(::normalizeNotificationText)
+            ?.takeIf { it.isNotBlank() }
+            ?: return
+        if (isGenericWhatsAppTitle(sender)) return
+
+        // Ambil isi notifikasi, bukan teks subteks/status aplikasi.
         val message = sequenceOf(
             extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
             extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
-        ).filterNotNull().firstOrNull { it.isNotBlank() } ?: return
+        ).filterNotNull()
+            .map(::normalizeNotificationText)
+            .firstOrNull { it.isNotBlank() }
+            ?: return
+
+        // Tolak status panggilan dan ringkasan jumlah pesan sebelum menyentuh SQLite.
+        if (isCallStatusNotification(sender, message)) return
+        if (isMessageCountSummary(message)) return
+
         runCatching {
-            NotificationArchiveDb(applicationContext).use { it.add(sender, message, sbn.postTime, sbn.packageName) }
+            NotificationArchiveDb(applicationContext).use {
+                it.add(sender, message, sbn.postTime, sbn.packageName)
+            }
         }
     }
 }
