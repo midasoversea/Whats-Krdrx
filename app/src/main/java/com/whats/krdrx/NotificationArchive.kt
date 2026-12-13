@@ -17,7 +17,7 @@ data class ArchivedNotification(
     val receivedAt: Long
 )
 
-class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats_krdrx_archive.db", null, 2) {
+class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats_krdrx_archive.db", null, 4) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE archive (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -31,10 +31,26 @@ class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        // Upgrade in place. Never drop/recreate the archive table: existing records must survive.
         if (oldVersion < 2) {
-            db.execSQL("ALTER TABLE archive ADD COLUMN package_name TEXT NOT NULL DEFAULT ''")
-            db.execSQL("CREATE INDEX IF NOT EXISTS idx_archive_recent ON archive(sender,message,package_name,received_at)")
+            val hasPackageName = db.rawQuery(
+                "PRAGMA table_info(archive)", null
+            ).use { cursor ->
+                val nameIndex = cursor.getColumnIndex("name")
+                var found = false
+                while (cursor.moveToNext()) {
+                    if (nameIndex >= 0 && cursor.getString(nameIndex) == "package_name") {
+                        found = true
+                        break
+                    }
+                }
+                found
+            }
+            if (!hasPackageName) {
+                db.execSQL("ALTER TABLE archive ADD COLUMN package_name TEXT NOT NULL DEFAULT ''")
+            }
         }
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_archive_recent ON archive(sender,message,package_name,received_at)")
     }
 
     fun add(sender: String, message: String, time: Long, packageName: String) {
