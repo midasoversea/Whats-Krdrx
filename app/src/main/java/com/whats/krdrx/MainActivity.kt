@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.widget.MediaController
 import android.media.MediaMetadataRetriever
 import android.util.Size
+import android.util.Log
 import android.widget.VideoView
 import android.content.Intent
 import android.net.Uri
@@ -876,8 +877,9 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
                     rows.clear()
                     rows.addAll(it)
                 }
-                latest.onFailure {
-                    Toast.makeText(context, "Arsip notifikasi gagal dibaca.", Toast.LENGTH_LONG).show()
+                latest.onFailure { error ->
+                    Log.e("WhatsKrdrxArchive", "Refresh arsip gagal membaca database", error)
+                    Toast.makeText(context, "Arsip notifikasi gagal dibaca: ${error.message ?: error.javaClass.simpleName}", Toast.LENGTH_LONG).show()
                 }
             } finally {
                 refreshing = false
