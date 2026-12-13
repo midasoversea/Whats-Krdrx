@@ -19,6 +19,17 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.animation.core.keyframes
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.animateColor
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
@@ -77,6 +88,44 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+
+@Composable
+private fun RgbLedIndicator() {
+    val transition = rememberInfiniteTransition(label = "rgb-led")
+    val ledColor by transition.animateColor(
+        initialValue = Color.Red,
+        targetValue = Color.Red,
+        animationSpec = infiniteRepeatable(
+            animation = keyframes {
+                durationMillis = 2400
+                Color.Red at 0
+                Color.Green at 800
+                Color.Blue at 1600
+                Color.Red at 2399
+            },
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "rgb-led-color"
+    )
+    val blinkAlpha by transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 450),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "rgb-led-blink"
+    )
+
+    Box(
+        modifier = Modifier
+            .size(8.dp)
+            .clip(CircleShape)
+            .background(ledColor.copy(alpha = blinkAlpha))
+            .border(0.75.dp, Color.White.copy(alpha = 0.65f), CircleShape)
+    )
+}
+
 @Composable
 private fun WhatsKrdrxTheme(darkMode: Boolean, content: @Composable () -> Unit) {
     val scheme = if (darkMode) darkColorScheme(
@@ -117,7 +166,11 @@ private fun WhatsKrdrxApp(darkMode: Boolean, onToggleTheme: () -> Unit) {
             TopAppBar(
                 title = {
                     Column {
-                        Text("Whats-Krdrx", fontWeight = FontWeight.Bold, color = Color.White)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Whats-Krdrx", fontWeight = FontWeight.Bold, color = Color.White)
+                            Spacer(Modifier.width(7.dp))
+                            RgbLedIndicator()
+                        }
                         Text("WhatsApp Companion", fontSize = 11.sp, color = Color.White.copy(alpha = 0.82f))
                     }
                 },
@@ -918,22 +971,53 @@ private fun SimpleScreen(title: String, description: String, modifier: Modifier 
 
 @Composable
 private fun SettingsScreen(darkMode: Boolean, onToggleTheme: () -> Unit, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+
     Column(modifier.fillMaxSize().padding(20.dp)) {
-        Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = DarkGreen) {
-            Text("Pengaturan", modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
-        }
-        Spacer(Modifier.height(18.dp))
-        Card {
-            Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(if (darkMode) Icons.Default.DarkMode else Icons.Default.LightMode, null, tint = MaterialTheme.colorScheme.primary)
-                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                    Text("Tema aplikasi", fontWeight = FontWeight.SemiBold)
-                    Text(if (darkMode) "Mode gelap aktif" else "Mode terang aktif", fontSize = 12.sp)
-                }
-                Switch(checked = darkMode, onCheckedChange = { onToggleTheme() })
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+        ) {
+            Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = DarkGreen) {
+                Text("Pengaturan", modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
             }
+            Spacer(Modifier.height(18.dp))
+            Card {
+                Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(if (darkMode) Icons.Default.DarkMode else Icons.Default.LightMode, null, tint = MaterialTheme.colorScheme.primary)
+                    Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                        Text("Tema aplikasi", fontWeight = FontWeight.SemiBold)
+                        Text(if (darkMode) "Mode gelap aktif" else "Mode terang aktif", fontSize = 12.sp)
+                    }
+                    Switch(checked = darkMode, onCheckedChange = { onToggleTheme() })
+                }
+            }
+            Spacer(Modifier.height(18.dp))
+            Text("Whats-Krdrx • 0.0.1", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), fontSize = 12.sp)
         }
-        Spacer(Modifier.height(18.dp))
-        Text("Whats-Krdrx • 1.4.2", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), fontSize = 12.sp)
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Created by: ", color = MaterialTheme.colorScheme.onSurface)
+            Text(
+                text = "krdrx",
+                color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.bodyMedium.copy(textDecoration = TextDecoration.Underline),
+                modifier = Modifier.clickable {
+                    val whatsappUri = Uri.parse("https://wa.me/6282235228898")
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, whatsappUri))
+                    }.onFailure {
+                        Toast.makeText(context, "Tidak ada aplikasi untuk membuka tautan WhatsApp.", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            )
+        }
     }
 }
