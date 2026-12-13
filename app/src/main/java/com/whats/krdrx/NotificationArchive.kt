@@ -92,7 +92,7 @@ private fun normalizeNotificationText(value: String): String =
     value.replace(Regex("\\s+"), " ").trim()
 
 private fun isGenericWhatsAppTitle(title: String): Boolean =
-    Regex("""(?iu)^whatsapp(?:\\s*\\(\\d+\\))?$""")
+    Regex("""(?iu)^whatsapp(?:\s*\(\d+\))?$""")
         .matches(normalizeNotificationText(title))
 
 private fun isChatMessageNotification(notification: Notification, extras: android.os.Bundle): Boolean {
