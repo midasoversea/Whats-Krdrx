@@ -129,6 +129,15 @@ private fun isCallStatusNotification(title: String, message: String): Boolean {
     return callStatusPattern.containsMatchIn(combined)
 }
 
+private val nonChatProcessPattern = Regex(
+    """(?iu)(menghapus\\s+obrolan\\s+terpilih|deleting\\s+(?:selected\\s+)?chats?|menghapus\\s+(?:chat|percakapan)|deleting\\s+conversation)"""
+)
+
+private fun isNonChatProcessNotification(title: String, message: String): Boolean {
+    val combined = normalizeNotificationText("$title $message")
+    return nonChatProcessPattern.containsMatchIn(combined)
+}
+
 class WhatsAppNotificationListener : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         // Hanya proses notifikasi dari WhatsApp pribadi atau WhatsApp Business.
@@ -167,6 +176,8 @@ class WhatsAppNotificationListener : NotificationListenerService() {
         // Tolak status panggilan dan ringkasan jumlah pesan sebelum menyentuh SQLite.
         if (isCallStatusNotification(sender, message)) return
         if (isMessageCountSummary(message)) return
+        // Tolak notifikasi proses penghapusan obrolan; bukan isi percakapan.
+        if (isNonChatProcessNotification(sender, message)) return
 
         runCatching {
             NotificationArchiveDb(applicationContext).use {
