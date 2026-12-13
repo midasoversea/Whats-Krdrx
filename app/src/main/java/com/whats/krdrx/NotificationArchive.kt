@@ -8,6 +8,7 @@ import android.database.sqlite.SQLiteOpenHelper
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.util.Log
 
 data class ArchivedNotification(
     val id: Long,
@@ -155,6 +156,8 @@ class WhatsAppNotificationListener : NotificationListenerService() {
             NotificationArchiveDb(applicationContext).use {
                 it.add(sender, message, sbn.postTime, sbn.packageName)
             }
+        }.onFailure { error ->
+            Log.e("WhatsKrdrxArchive", "Gagal menyimpan notifikasi WhatsApp ke SQLite", error)
         }
     }
 }
