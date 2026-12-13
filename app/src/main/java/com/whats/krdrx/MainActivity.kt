@@ -26,7 +26,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.animateColor
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.RepeatMode
@@ -93,21 +92,28 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun RgbLedIndicator() {
     val transition = rememberInfiniteTransition(label = "rgb-led")
-    val ledColor by transition.animateColor(
-        initialValue = Color.Red,
-        targetValue = Color.Red,
+    val colorPhase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 2f,
         animationSpec = infiniteRepeatable(
             animation = keyframes {
                 durationMillis = 2400
-                Color.Red at 0
-                Color.Green at 800
-                Color.Blue at 1600
-                Color.Red at 2399
+                0f at 0
+                0f at 799
+                1f at 800
+                1f at 1599
+                2f at 1600
+                2f at 2399
             },
             repeatMode = RepeatMode.Restart
         ),
-        label = "rgb-led-color"
+        label = "rgb-led-color-phase"
     )
+    val ledColor = when (colorPhase.toInt()) {
+        0 -> Color.Red
+        1 -> Color.Green
+        else -> Color.Blue
+    }
     val blinkAlpha by transition.animateFloat(
         initialValue = 0.35f,
         targetValue = 1f,
