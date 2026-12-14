@@ -5,17 +5,15 @@ import android.content.ComponentName
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.os.Build
+import android.os.Bundle
+import android.os.Parcelable
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
 
-data class ArchivedNotification(
-    val id: Long,
-    val sender: String,
-    val message: String,
-    val receivedAt: Long
-)
+data class ArchivedNotification(val id: Long, val sender: String, val message: String, val receivedAt: Long)
 
 class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats_krdrx_archive.db", null, 4) {
     override fun onCreate(db: SQLiteDatabase) {
@@ -31,24 +29,20 @@ class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Upgrade in place. Never drop/recreate the archive table: existing records must survive.
+        // Upgrade in place; existing archive records are preserved.
         if (oldVersion < 2) {
-            val hasPackageName = db.rawQuery(
-                "PRAGMA table_info(archive)", null
-            ).use { cursor ->
-                val nameIndex = cursor.getColumnIndex("name")
+            val hasPackageName = db.rawQuery("PRAGMA table_info(archive)", null).use { cursor ->
+                val index = cursor.getColumnIndex("name")
                 var found = false
                 while (cursor.moveToNext()) {
-                    if (nameIndex >= 0 && cursor.getString(nameIndex) == "package_name") {
+                    if (index >= 0 && cursor.getString(index) == "package_name") {
                         found = true
                         break
                     }
                 }
                 found
             }
-            if (!hasPackageName) {
-                db.execSQL("ALTER TABLE archive ADD COLUMN package_name TEXT NOT NULL DEFAULT ''")
-            }
+            if (!hasPackageName) db.execSQL("ALTER TABLE archive ADD COLUMN package_name TEXT NOT NULL DEFAULT ''")
         }
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_archive_recent ON archive(sender,message,package_name,received_at)")
     }
@@ -60,8 +54,6 @@ class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats
         val db = writableDatabase
         db.beginTransaction()
         try {
-            // WhatsApp can repost/update the same notification several times.
-            // Suppress identical sender + body events arriving within 60 seconds.
             val duplicate = db.rawQuery(
                 """SELECT 1 FROM archive
                    WHERE sender = ? AND message = ? AND package_name = ?
@@ -86,22 +78,18 @@ class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats
         val rows = mutableListOf<ArchivedNotification>()
         readableDatabase.rawQuery(
             "SELECT id,sender,message,received_at FROM archive ORDER BY received_at DESC LIMIT 500", null
-        ).use { c ->
-            while (c.moveToNext()) rows += ArchivedNotification(c.getLong(0), c.getString(1), c.getString(2), c.getLong(3))
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                rows += ArchivedNotification(cursor.getLong(0), cursor.getString(1), cursor.getString(2), cursor.getLong(3))
+            }
         }
-        // Sembunyikan notifikasi non-chat yang telanjur tersimpan pada versi sebelumnya.
         return rows.filterNot { row ->
-            isNonChatProcessNotification(row.sender, row.message) ||
-                isMessageCountSummary(row.message)
+            isNonChatProcessNotification(row.sender, row.message) || isMessageCountSummary(row.message)
         }
     }
 
     fun clearAll() { writableDatabase.delete("archive", null, null) }
 }
-
-private val callStatusPattern = Regex(
-    """(?iu)(panggilan|telepon|video\s*call|berdering|memanggil|ringing|calling|missed\s*call)"""
-)
 
 private val messageCountSummaryPatterns = listOf(
     Regex("""(?iu)^\s*\d+\s+(?:pesan|messages?)\s+(?:baru|new)\s*$"""),
@@ -111,84 +99,109 @@ private val messageCountSummaryPatterns = listOf(
     Regex("""(?iu)^\s*new\s+messages?\s+from\s+\d+\s+chats?\s*$""")
 )
 
-private fun normalizeNotificationText(value: String): String =
-    value.replace(Regex("\\s+"), " ").trim()
+private fun normalizeNotificationText(value: String): String = value.replace(Regex("\\s+"), " ").trim()
 
 private fun isGenericWhatsAppTitle(title: String): Boolean =
-    Regex("""(?iu)^whatsapp(?:\s*\(\d+\))?$""")
-        .matches(normalizeNotificationText(title))
+    Regex("""(?iu)^whatsapp(?:\s*\(\d+\))?$""").matches(normalizeNotificationText(title))
 
-private fun isChatMessageNotification(notification: Notification, extras: android.os.Bundle): Boolean {
-    // Terima notifikasi yang diklasifikasikan Android sebagai pesan atau memakai MessagingStyle.
-    return notification.category == Notification.CATEGORY_MESSAGE ||
+private fun isChatMessageNotification(notification: Notification, extras: Bundle): Boolean =
+    notification.category == Notification.CATEGORY_MESSAGE ||
         extras.containsKey(Notification.EXTRA_MESSAGES) ||
-        extras.containsKey(Notification.EXTRA_HISTORIC_MESSAGES)
-}
+        extras.containsKey(Notification.EXTRA_HISTORIC_MESSAGES) ||
+        extras.containsKey(Notification.EXTRA_TEXT) ||
+        extras.containsKey(Notification.EXTRA_BIG_TEXT)
 
 private fun isMessageCountSummary(message: String): Boolean {
     val normalized = normalizeNotificationText(message)
     return messageCountSummaryPatterns.any { it.matches(normalized) }
 }
 
-private fun isCallStatusNotification(title: String, message: String): Boolean {
-    val combined = normalizeNotificationText("$title $message")
-    return callStatusPattern.containsMatchIn(combined)
-}
-
 private val nonChatProcessPattern = Regex(
     """(?iu)(menghapus\s+obrolan\s+terpilih|deleting\s+(?:selected\s+)?chats?|menghapus\s+(?:chat|percakapan)|deleting\s+conversation)"""
 )
 
-private fun isNonChatProcessNotification(title: String, message: String): Boolean {
-    val combined = normalizeNotificationText("$title $message")
-    return nonChatProcessPattern.containsMatchIn(combined)
+private fun isNonChatProcessNotification(title: String, message: String): Boolean =
+    nonChatProcessPattern.containsMatchIn(normalizeNotificationText("$title $message"))
+
+private data class ParsedChatMessage(val text: String, val sender: String?, val timestamp: Long)
+
+private fun readMessagingStyleMessages(extras: Bundle, key: String): List<ParsedChatMessage> {
+    val parcelables = extras.getParcelableArray(key) ?: return emptyList()
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        return runCatching {
+            Notification.MessagingStyle.Message.getMessagesFromBundleArray(parcelables)
+                .mapNotNull { item ->
+                    val text = item.text?.toString()?.let(::normalizeNotificationText).orEmpty()
+                    if (text.isBlank()) return@mapNotNull null
+                    val sender = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        item.senderPerson?.name?.toString()
+                    } else {
+                        @Suppress("DEPRECATION")
+                        item.sender?.toString()
+                    }
+                    ParsedChatMessage(text, sender?.let(::normalizeNotificationText), item.timestamp)
+                }
+        }.getOrDefault(emptyList())
+    }
+
+    return parcelables.mapNotNull { parcelable ->
+        val bundle = parcelable as? Bundle ?: return@mapNotNull null
+        val text = bundle.getCharSequence("text")?.toString()?.let(::normalizeNotificationText).orEmpty()
+        if (text.isBlank()) return@mapNotNull null
+        val sender = bundle.getCharSequence("sender")?.toString()
+            ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                runCatching { bundle.getParcelable<android.app.Person>("sender_person")?.name?.toString() }.getOrNull()
+            } else null
+        ParsedChatMessage(text, sender?.let(::normalizeNotificationText), bundle.getLong("time", 0L))
+    }
+}
+
+private fun extractChatMessage(extras: Bundle): Pair<String, String>? {
+    val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+        ?.let(::normalizeNotificationText).orEmpty()
+    val conversationTitle = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()
+        ?.let(::normalizeNotificationText)?.takeIf { it.isNotBlank() }
+
+    val latest = readMessagingStyleMessages(extras, Notification.EXTRA_MESSAGES).maxByOrNull { it.timestamp }
+    if (latest != null) {
+        val conversation = conversationTitle ?: title
+        val isGroup = !conversationTitle.isNullOrBlank() || (latest.sender != null && latest.sender != title)
+        val storedSender = conversation.takeIf { it.isNotBlank() } ?: latest.sender ?: return null
+        val body = if (isGroup && !latest.sender.isNullOrBlank()) {
+            "${latest.sender}: ${latest.text}"
+        } else latest.text
+        return storedSender to body
+    }
+
+    val fallback = sequenceOf(
+        extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
+        extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+    ).filterNotNull().map(::normalizeNotificationText).firstOrNull { it.isNotBlank() } ?: return null
+    return title.takeIf { it.isNotBlank() }?.let { it to fallback }
 }
 
 class WhatsAppNotificationListener : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        // Hanya proses notifikasi dari WhatsApp pribadi atau WhatsApp Business.
         if (sbn.packageName != "com.whatsapp" && sbn.packageName != "com.whatsapp.w4b") return
-
         val notification = sbn.notification ?: return
         val extras = notification.extras ?: return
 
-        // Arsip hanya menerima notifikasi yang dikenali sebagai pesan chat.
-        if (!isChatMessageNotification(notification, extras)) return
-
-        // Tolak kategori panggilan, notifikasi ongoing, dan ringkasan grup Android.
+        // Identify calls by notification metadata, not by words in normal chat text.
         if (notification.category == Notification.CATEGORY_CALL ||
             notification.category == Notification.CATEGORY_MISSED_CALL
         ) return
         if ((notification.flags and Notification.FLAG_ONGOING_EVENT) != 0) return
-        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+        if (!isChatMessageNotification(notification, extras)) return
 
-        // Judul harus mengidentifikasi pengirim/grup, bukan judul aplikasi generik.
-        val sender = extras.getCharSequence(Notification.EXTRA_TITLE)
-            ?.toString()
-            ?.let(::normalizeNotificationText)
-            ?.takeIf { it.isNotBlank() }
-            ?: return
-        if (isGenericWhatsAppTitle(sender)) return
-
-        // Ambil isi notifikasi, bukan teks subteks/status aplikasi.
-        val message = sequenceOf(
-            extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
-            extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
-        ).filterNotNull()
-            .map(::normalizeNotificationText)
-            .firstOrNull { it.isNotBlank() }
-            ?: return
-
-        // Tolak status panggilan dan ringkasan jumlah pesan sebelum menyentuh SQLite.
-        if (isCallStatusNotification(sender, message)) return
-        if (isMessageCountSummary(message)) return
-        // Tolak notifikasi proses penghapusan obrolan; bukan isi percakapan.
+        val (sender, message) = extractChatMessage(extras) ?: return
+        if (sender.isBlank() || isGenericWhatsAppTitle(sender)) return
+        if (message.isBlank() || isMessageCountSummary(message)) return
         if (isNonChatProcessNotification(sender, message)) return
 
+        // Do not reject FLAG_GROUP_SUMMARY blindly; it can carry actual MessagingStyle messages.
         runCatching {
-            NotificationArchiveDb(applicationContext).use {
-                it.add(sender, message, sbn.postTime, sbn.packageName)
-            }
+            NotificationArchiveDb(applicationContext).use { it.add(sender, message, sbn.postTime, sbn.packageName) }
         }.onFailure { error ->
             Log.e("WhatsKrdrxArchive", "Gagal menyimpan notifikasi WhatsApp ke SQLite", error)
         }
