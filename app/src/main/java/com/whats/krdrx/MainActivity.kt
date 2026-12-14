@@ -886,17 +886,17 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
     // Hide only the generic "WhatsApp" conversation from both archive modes.
     // The original rows remain untouched in memory and SQLite.
     val visibleRows = rows.filterNot {
-        archiveConversationKey(it.sender) == "whatsapp"
+        archiveConversationKey(it.conversationTitle) == "whatsapp"
     }
 
     // Expand / Collapse uses a real three-level hierarchy:
     // conversation/group -> sender -> archived messages.
     // Normalize only for grouping; keep original labels and records intact.
     val expandableConversationFolders = visibleRows
-        .groupBy { archiveConversationKey(it.sender) }
+        .groupBy { archiveConversationKey(it.conversationTitle) }
         .map { (conversationKey, messages) ->
             val conversationLabel = messages
-                .map { archiveConversationLabel(it.sender) }
+                .map { archiveConversationLabel(it.conversationTitle) }
                 .filter { it.isNotBlank() }
                 .groupingBy { it }
                 .eachCount()
@@ -912,10 +912,10 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
 
     // Folder biasa groups by a canonical conversation key, not raw notification text.
     // This merges names that only differ by invisible Unicode characters or whitespace.
-    val conversationFolders = visibleRows.groupBy { archiveConversationKey(it.sender) }
+    val conversationFolders = visibleRows.groupBy { archiveConversationKey(it.conversationTitle) }
         .map { (conversationKey, messages) ->
             val label = messages
-                .map { archiveConversationLabel(it.sender) }
+                .map { archiveConversationLabel(it.conversationTitle) }
                 .filter { it.isNotBlank() }
                 .groupingBy { it }
                 .eachCount()
@@ -930,7 +930,7 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
         }
         .sortedByDescending { it.third.firstOrNull()?.receivedAt ?: 0L }
     val selectedConversationMessages = visibleRows
-        .filter { archiveConversationKey(it.sender) == selectedConversation }
+        .filter { archiveConversationKey(it.conversationTitle) == selectedConversation }
         .sortedByDescending { it.receivedAt }
     val folderHeader = conversationFolders
         .firstOrNull { it.first == selectedConversation }
@@ -1057,13 +1057,9 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
                     // as sibling/top-level folders while the group is collapsed.
                     items(expandableConversationFolders, key = { it.first }) { (conversationKey, conversation, messages) ->
                         val conversationExpanded = conversationKey in expandedConversations
-                        // Some archived rows have no separately identified sender:
-                        // the parser stores the conversation title in both fields.
-                        // Do not render that same group name as a child sender folder.
-                        val groupLevelMessages = messages
+                        val conversationMessages = messages
                             .filter { archiveConversationKey(it.sender) == conversationKey }
                             .sortedByDescending { it.receivedAt }
-
                         val senderFolders = messages
                             .filter { archiveConversationKey(it.sender) != conversationKey }
                             .groupBy { archiveConversationKey(it.sender) }
@@ -1119,11 +1115,7 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
                                     Spacer(Modifier.height(10.dp))
                                     HorizontalDivider()
                                     Spacer(Modifier.height(8.dp))
-                                    // Messages without a distinct sender stay directly under
-                                    // the expanded group; they are never wrapped in a duplicate
-                                    // child folder bearing the same name as the parent group.
-                                    groupLevelMessages.forEach { message -> ArchivedMessageCard(message) }
-
+                                    conversationMessages.forEach { message -> ArchivedMessageCard(message) }
                                     senderFolders.forEach { (senderKey, sender, senderMessages) ->
                                         val childStateKey = "$conversationKey::$senderKey"
                                         val senderExpanded = childStateKey in expandedSenders
