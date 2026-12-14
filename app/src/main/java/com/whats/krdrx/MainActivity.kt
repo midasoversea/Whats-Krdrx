@@ -76,6 +76,8 @@ private fun archiveConversationLabel(value: String): String =
     Normalizer.normalize(value, Normalizer.Form.NFKC)
         .replace(Regex("\\p{Cf}"), "")
         .replace(Regex("[\\p{Z}\\s]+"), " ")
+        .replace(Regex("""(?iu)\s*\(\s*\d+\s+(?:pesan|messages?)\s*\)\s*$"""), "")
+        .replace(Regex("""(?iu)\s*[•·-]\s*\d+\s+(?:pesan|messages?)\s*$"""), "")
         .trim()
 
 private fun archiveConversationKey(value: String): String =
@@ -103,44 +105,28 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun RgbLedIndicator() {
-    val transition = rememberInfiniteTransition(label = "rgb-led")
-    val colorPhase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 2f,
-        animationSpec = infiniteRepeatable(
-            animation = keyframes {
-                durationMillis = 2400
-                0f at 0
-                0f at 799
-                1f at 800
-                1f at 1599
-                2f at 1600
-                2f at 2399
-            },
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "rgb-led-color-phase"
-    )
-    val ledColor = when (colorPhase.toInt()) {
+    var blinkOn by remember { mutableStateOf(true) }
+    var colorPhase by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            blinkOn = !blinkOn
+            colorPhase = (colorPhase + 1) % 3
+            kotlinx.coroutines.delay(400)
+        }
+    }
+
+    val ledColor = when (colorPhase) {
         0 -> Color.Red
         1 -> Color.Green
         else -> Color.Blue
     }
-    val blinkAlpha by transition.animateFloat(
-        initialValue = 0.08f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 320),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "rgb-led-blink"
-    )
 
     Box(
         modifier = Modifier
             .size(10.dp)
             .clip(CircleShape)
-            .background(ledColor.copy(alpha = blinkAlpha))
+            .background(ledColor.copy(alpha = if (blinkOn) 1f else 0.12f))
             .border(0.75.dp, Color.White.copy(alpha = 0.65f), CircleShape)
     )
 }
