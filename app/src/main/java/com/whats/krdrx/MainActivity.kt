@@ -127,10 +127,10 @@ private fun RgbLedIndicator() {
         else -> Color.Blue
     }
     val blinkAlpha by transition.animateFloat(
-        initialValue = 0.35f,
+        initialValue = 0.08f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 450),
+            animation = tween(durationMillis = 320),
             repeatMode = RepeatMode.Reverse
         ),
         label = "rgb-led-blink"
@@ -138,7 +138,7 @@ private fun RgbLedIndicator() {
 
     Box(
         modifier = Modifier
-            .size(8.dp)
+            .size(10.dp)
             .clip(CircleShape)
             .background(ledColor.copy(alpha = blinkAlpha))
             .border(0.75.dp, Color.White.copy(alpha = 0.65f), CircleShape)
