@@ -162,6 +162,7 @@ private fun extractChatMessage(extras: Bundle): Pair<String, String>? {
         ?.let(::normalizeNotificationText).orEmpty()
     val conversationTitle = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()
         ?.let(::normalizeNotificationText)?.takeIf { it.isNotBlank() }
+    val displayTitle = conversationTitle ?: title
 
     val latest = readMessagingStyleMessages(extras, Notification.EXTRA_MESSAGES).maxByOrNull { it.timestamp }
     if (latest != null) {
@@ -178,30 +179,62 @@ private fun extractChatMessage(extras: Bundle): Pair<String, String>? {
         extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
         extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
     ).filterNotNull().map(::normalizeNotificationText).firstOrNull { it.isNotBlank() } ?: return null
-    return title.takeIf { it.isNotBlank() }?.let { it to fallback }
+    return displayTitle.takeIf { it.isNotBlank() && !isGenericWhatsAppTitle(it) }?.let { it to fallback }
 }
 
 class WhatsAppNotificationListener : NotificationListenerService() {
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        Log.i("WhatsKrdrxArchive", "Notification listener connected")
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         if (sbn.packageName != "com.whatsapp" && sbn.packageName != "com.whatsapp.w4b") return
         val notification = sbn.notification ?: return
         val extras = notification.extras ?: return
 
-        // Identify calls by notification metadata, not by words in normal chat text.
+        // Calls are identified by category. FLAG_ONGOING_EVENT is not a reliable
+        // discriminator: some WhatsApp/OEM builds also set it on chat notifications.
         if (notification.category == Notification.CATEGORY_CALL ||
             notification.category == Notification.CATEGORY_MISSED_CALL
-        ) return
-        if ((notification.flags and Notification.FLAG_ONGOING_EVENT) != 0) return
-        if (!isChatMessageNotification(notification, extras)) return
+        ) {
+            Log.d("WhatsKrdrxArchive", "Skip call notification: category=${notification.category}")
+            return
+        }
 
-        val (sender, message) = extractChatMessage(extras) ?: return
-        if (sender.isBlank() || isGenericWhatsAppTitle(sender)) return
-        if (message.isBlank() || isMessageCountSummary(message)) return
-        if (isNonChatProcessNotification(sender, message)) return
+        val hasMessagePayload = extras.containsKey(Notification.EXTRA_MESSAGES) ||
+            extras.containsKey(Notification.EXTRA_HISTORIC_MESSAGES) ||
+            extras.containsKey(Notification.EXTRA_TEXT) ||
+            extras.containsKey(Notification.EXTRA_BIG_TEXT)
+        if (!hasMessagePayload) {
+            Log.d("WhatsKrdrxArchive", "Skip without message payload: category=${notification.category}, keys=${extras.keySet()}")
+            return
+        }
 
-        // Do not reject FLAG_GROUP_SUMMARY blindly; it can carry actual MessagingStyle messages.
+        val parsed = extractChatMessage(extras)
+        if (parsed == null) {
+            Log.w("WhatsKrdrxArchive", "Message payload exists but parsing failed: title=${extras.getCharSequence(Notification.EXTRA_TITLE)}, keys=${extras.keySet()}")
+            return
+        }
+        val (sender, message) = parsed
+        if (sender.isBlank() || isGenericWhatsAppTitle(sender)) {
+            Log.d("WhatsKrdrxArchive", "Skip generic/blank sender: '$sender'")
+            return
+        }
+        if (message.isBlank() || isMessageCountSummary(message)) {
+            Log.d("WhatsKrdrxArchive", "Skip blank/summary message: '$message'")
+            return
+        }
+        if (isNonChatProcessNotification(sender, message)) {
+            Log.d("WhatsKrdrxArchive", "Skip non-chat process notification")
+            return
+        }
+
         runCatching {
-            NotificationArchiveDb(applicationContext).use { it.add(sender, message, sbn.postTime, sbn.packageName) }
+            NotificationArchiveDb(applicationContext).use {
+                it.add(sender, message, sbn.postTime, sbn.packageName)
+            }
+            Log.i("WhatsKrdrxArchive", "Archived WhatsApp notification: sender='$sender', chars=${message.length}, category=${notification.category}, flags=${notification.flags}")
         }.onFailure { error ->
             Log.e("WhatsKrdrxArchive", "Gagal menyimpan notifikasi WhatsApp ke SQLite", error)
         }
