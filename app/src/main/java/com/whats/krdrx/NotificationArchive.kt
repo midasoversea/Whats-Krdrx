@@ -101,6 +101,12 @@ private val messageCountSummaryPatterns = listOf(
 
 private fun normalizeNotificationText(value: String): String = value.replace(Regex("\\s+"), " ").trim()
 
+private fun normalizeConversationTitle(value: String): String =
+    normalizeNotificationText(value)
+        .replace(Regex("""(?iu)\s*\(\s*\d+\s+(?:pesan|messages?)\s*\)\s*$"""), "")
+        .replace(Regex("""(?iu)\s*[•·-]\s*\d+\s+(?:pesan|messages?)\s*$"""), "")
+        .trim()
+
 private fun isGenericWhatsAppTitle(title: String): Boolean =
     Regex("""(?iu)^whatsapp(?:\s*\(\d+\))?$""").matches(normalizeNotificationText(title))
 
@@ -162,11 +168,11 @@ private fun extractChatMessage(extras: Bundle): Pair<String, String>? {
         ?.let(::normalizeNotificationText).orEmpty()
     val conversationTitle = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()
         ?.let(::normalizeNotificationText)?.takeIf { it.isNotBlank() }
-    val displayTitle = conversationTitle ?: title
+    val displayTitle = normalizeConversationTitle(conversationTitle ?: title)
 
     val latest = readMessagingStyleMessages(extras, Notification.EXTRA_MESSAGES).maxByOrNull { it.timestamp }
     if (latest != null) {
-        val conversation = conversationTitle ?: title
+        val conversation = normalizeConversationTitle(conversationTitle ?: title)
         val isGroup = !conversationTitle.isNullOrBlank() || (latest.sender != null && latest.sender != title)
         val storedSender = conversation.takeIf { it.isNotBlank() } ?: latest.sender ?: return null
         val body = if (isGroup && !latest.sender.isNullOrBlank()) {
