@@ -261,17 +261,27 @@ class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats
                 cursor.getString(4), cursor.getString(5)
             )
         }
-        // Keep legacy noise out of the UI without deleting any stored archive rows.
-        return rows.filterNot { row ->
+        // Hide legacy duplicates at read time without deleting or rewriting archive rows.
+        val visibleRows = rows.filterNot { row ->
             isMessageCountSummary(row.message) || isNonChatProcessNotification(row.conversationTitle)
-        }.distinctBy { row ->
-            // Stable source IDs distinguish legitimate identical messages. Legacy rows without
-            // an event key retain conservative exact-content deduplication in the UI.
-            row.sourceEventKey ?: listOf(
-                normalizeConversationTitle(row.conversationTitle), row.sender,
-                row.receivedAt.toString(), row.message
-            ).joinToString("\u0000")
         }
+        fun legacySignature(row: ArchivedNotification): String = listOf(
+            normalizeConversationTitle(row.conversationTitle),
+            normalizeText(row.sender),
+            normalizeText(row.message),
+            row.receivedAt.toString()
+        ).joinToString("\u0000")
+
+        // Keep every distinct verified source event, even when two messages have identical
+        // content and timestamps. A legacy row matching one of these events is hidden.
+        val keyedRows = visibleRows.filter { !it.sourceEventKey.isNullOrBlank() }
+            .distinctBy { it.sourceEventKey }
+        val keyedSignatures = keyedRows.mapTo(mutableSetOf(), ::legacySignature)
+        val legacyRows = visibleRows.filter { it.sourceEventKey.isNullOrBlank() }
+            .filter { legacySignature(it) !in keyedSignatures }
+            .distinctBy(::legacySignature)
+        val visibleIds = (keyedRows + legacyRows).mapTo(mutableSetOf()) { it.id }
+        return visibleRows.filter { it.id in visibleIds }
     }
 
     fun clearAll() {
