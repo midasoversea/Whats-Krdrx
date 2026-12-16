@@ -114,7 +114,8 @@ class NotificationArchiveTest {
                     message = item.text,
                     time = item.timestamp,
                     packageName = "com.whatsapp",
-                    conversationTitle = parsed.conversationTitle
+                    conversationTitle = parsed.conversationTitle,
+                    stableMessageId = item.stableMessageId
                 ))
             }
             assertEquals(2, db.all().size)
