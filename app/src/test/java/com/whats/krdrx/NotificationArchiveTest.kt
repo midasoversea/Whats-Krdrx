@@ -252,6 +252,61 @@ class NotificationArchiveTest {
         assertEquals(normalizeConversationTitle("Test apk"), normalizeConversationTitle("Test apk (3 messages)"))
     }
 
+    @Test fun repeatedCallbackForSameNotificationMessageIsInsertedOnlyOnce() {
+        val context = RuntimeEnvironment.getApplication()
+        context.deleteDatabase("whats_krdrx_archive.db")
+        NotificationArchiveDb(context).use { db ->
+            assertTrue(db.add(
+                sender = "Rina", message = "Hai", time = 100L, packageName = "com.whatsapp",
+                conversationTitle = "Project group", notificationKey = "wa-key-1"
+            ))
+            assertFalse(db.add(
+                sender = "Rina", message = "Hai", time = 100L, packageName = "com.whatsapp",
+                conversationTitle = "Project group", notificationKey = "wa-key-1"
+            ))
+            assertEquals(1, db.all().size)
+        }
+        context.deleteDatabase("whats_krdrx_archive.db")
+    }
+
+    @Test fun newIdenticalMessageWithDifferentTimestampIsRetainedForSameNotification() {
+        val context = RuntimeEnvironment.getApplication()
+        context.deleteDatabase("whats_krdrx_archive.db")
+        NotificationArchiveDb(context).use { db ->
+            assertTrue(db.add(
+                sender = "Rina", message = "Hai", time = 100L, packageName = "com.whatsapp",
+                conversationTitle = "Project group", notificationKey = "wa-key-1"
+            ))
+            assertTrue(db.add(
+                sender = "Rina", message = "Hai", time = 200L, packageName = "com.whatsapp",
+                conversationTitle = "Project group", notificationKey = "wa-key-1"
+            ))
+            assertEquals(2, db.all().size)
+        }
+        context.deleteDatabase("whats_krdrx_archive.db")
+    }
+
+    @Test fun stableMessageIdDeduplicatesReplayButKeepsDifferentMessageIds() {
+        val context = RuntimeEnvironment.getApplication()
+        context.deleteDatabase("whats_krdrx_archive.db")
+        NotificationArchiveDb(context).use { db ->
+            assertTrue(db.add(
+                sender = "Rina", message = "Hai", time = 100L, packageName = "com.whatsapp",
+                conversationTitle = "Project group", notificationKey = "wa-key-1", stableMessageId = "msg-1"
+            ))
+            assertFalse(db.add(
+                sender = "Rina", message = "Hai", time = 150L, packageName = "com.whatsapp",
+                conversationTitle = "Project group", notificationKey = "wa-key-1", stableMessageId = "msg-1"
+            ))
+            assertTrue(db.add(
+                sender = "Rina", message = "Hai", time = 100L, packageName = "com.whatsapp",
+                conversationTitle = "Project group", notificationKey = "wa-key-1", stableMessageId = "msg-2"
+            ))
+            assertEquals(2, db.all().size)
+        }
+        context.deleteDatabase("whats_krdrx_archive.db")
+    }
+
     @Test fun callbackRepeatsArePreservedAsAmbiguousWithoutVerifiedIdentity() {
         val context = RuntimeEnvironment.getApplication()
         context.deleteDatabase("whats_krdrx_archive.db")
@@ -357,11 +412,11 @@ class NotificationArchiveTest {
         NotificationArchiveDb(context).use { db ->
             assertTrue(db.add(
                 sender = "Rina", message = "Pesan satu", time = 120_000L, packageName = "com.whatsapp",
-                conversationTitle = "Project group"
+                conversationTitle = "Project group", notificationKey = "wa-notification-1"
             ))
             assertTrue(db.add(
                 sender = "Rina", message = "Pesan dua", time = 180_000L, packageName = "com.whatsapp",
-                conversationTitle = "Project group"
+                conversationTitle = "Project group", notificationKey = "wa-notification-1"
             ))
             assertEquals(2, db.all().size)
         }
