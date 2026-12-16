@@ -1052,28 +1052,10 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
                         }
                     }
                 } else {
-                    // Parent conversation folders are rendered first. Sender folders
-                    // are only composed inside an expanded parent, so they cannot appear
-                    // as sibling/top-level folders while the group is collapsed.
+                    // Expanding a conversation shows all its archived messages directly.
                     items(expandableConversationFolders, key = { it.first }) { (conversationKey, conversation, messages) ->
                         val conversationExpanded = conversationKey in expandedConversations
-                        val conversationMessages = messages
-                            .filter { archiveConversationKey(it.sender) == conversationKey }
-                            .sortedByDescending { it.receivedAt }
-                        val senderFolders = messages
-                            .filter { archiveConversationKey(it.sender) != conversationKey }
-                            .groupBy { archiveConversationKey(it.sender) }
-                            .map { (senderKey, senderMessages) ->
-                                val senderLabel = senderMessages.firstOrNull()?.sender?.let(::archiveConversationLabel)
-                                    ?.ifBlank { "Pengirim tidak diketahui" }
-                                    ?: "Pengirim tidak diketahui"
-                                Triple(
-                                    senderKey,
-                                    senderLabel,
-                                    senderMessages.sortedByDescending { it.receivedAt }
-                                )
-                            }
-                            .sortedByDescending { it.third.firstOrNull()?.receivedAt ?: 0L }
+                        val expandedMessages = messages.sortedByDescending { it.receivedAt }
 
                         Card(modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.fillMaxWidth().padding(14.dp)) {
@@ -1115,53 +1097,7 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
                                     Spacer(Modifier.height(10.dp))
                                     HorizontalDivider()
                                     Spacer(Modifier.height(8.dp))
-                                    conversationMessages.forEach { message -> ArchivedMessageCard(message) }
-                                    senderFolders.forEach { (senderKey, sender, senderMessages) ->
-                                        val childStateKey = "$conversationKey::$senderKey"
-                                        val senderExpanded = childStateKey in expandedSenders
-                                        Card(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(start = 22.dp, top = 4.dp, bottom = 4.dp)
-                                        ) {
-                                            Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth().combinedClickable(
-                                                        onClick = {
-                                                            if (senderExpanded) expandedSenders.remove(childStateKey)
-                                                            else expandedSenders.add(childStateKey)
-                                                        }
-                                                    ),
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Icon(
-                                                        Icons.Default.Folder, contentDescription = null,
-                                                        tint = MaterialTheme.colorScheme.secondary,
-                                                        modifier = Modifier.size(24.dp)
-                                                    )
-                                                    Spacer(Modifier.width(10.dp))
-                                                    Column(Modifier.weight(1f)) {
-                                                        Text(sender, fontWeight = FontWeight.Medium)
-                                                        Text(
-                                                            "${senderMessages.size} pesan • Terakhir ${SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(Date(senderMessages.first().receivedAt))}",
-                                                            fontSize = 11.sp,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                        )
-                                                    }
-                                                    Icon(
-                                                        if (senderExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                                        contentDescription = if (senderExpanded) "Tutup pengirim" else "Buka pengirim"
-                                                    )
-                                                }
-                                                if (senderExpanded) {
-                                                    Spacer(Modifier.height(8.dp))
-                                                    HorizontalDivider()
-                                                    Spacer(Modifier.height(8.dp))
-                                                    senderMessages.forEach { message -> ArchivedMessageCard(message) }
-                                                }
-                                            }
-                                        }
-                                    }
+                                    expandedMessages.forEach { message -> ArchivedMessageCard(message) }
                                 }
                             }
                         }
