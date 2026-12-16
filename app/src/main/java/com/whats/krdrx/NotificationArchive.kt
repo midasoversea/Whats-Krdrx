@@ -37,9 +37,10 @@ private fun migrateToV6(db: SQLiteDatabase, oldVersion: Int) {
     if ("conversation_title_previous" !in columns) db.execSQL("ALTER TABLE archive ADD COLUMN conversation_title_previous TEXT")
     if ("identity_payload" !in columns) db.execSQL("ALTER TABLE archive ADD COLUMN identity_payload TEXT NOT NULL DEFAULT ''")
     if ("dedupe_key" !in columns) db.execSQL("ALTER TABLE archive ADD COLUMN dedupe_key TEXT")
+    if ("source_event_key" !in columns) db.execSQL("ALTER TABLE archive ADD COLUMN source_event_key TEXT")
     if ("identity_status" !in columns) db.execSQL("ALTER TABLE archive ADD COLUMN identity_status TEXT NOT NULL DEFAULT 'legacy_unverified'")
     columns = archiveColumns(db)
-    check(columns.containsAll(required + setOf("package_name", "conversation_title", "conversation_title_previous", "identity_payload", "dedupe_key", "identity_status"))) {
+    check(columns.containsAll(required + setOf("package_name", "conversation_title", "conversation_title_previous", "identity_payload", "dedupe_key", "source_event_key", "identity_status"))) {
         "archive schema incomplete after migration"
     }
     db.execSQL("""CREATE TABLE IF NOT EXISTS archive_migration_conflicts (
@@ -118,6 +119,7 @@ private fun migrateToV6(db: SQLiteDatabase, oldVersion: Int) {
     db.execSQL("UPDATE archive SET dedupe_key=NULL, identity_status='ambiguous' WHERE dedupe_key IS NOT NULL")
     // Keys have been checked and all unverified keys neutralized; the partial index is safe.
     db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_archive_dedupe_key ON archive(dedupe_key) WHERE dedupe_key IS NOT NULL")
+    db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_archive_source_event_key ON archive(source_event_key) WHERE source_event_key IS NOT NULL")
     db.execSQL("DROP INDEX IF EXISTS idx_archive_recent")
     db.execSQL("CREATE INDEX idx_archive_recent ON archive(conversation_title,received_at)")
 
@@ -160,7 +162,7 @@ internal fun normalizeConversationTitle(value: String): String =
 
 private fun normalizeText(value: String): String = value.replace(Regex("\\s+"), " ").trim()
 
-class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats_krdrx_archive.db", null, 6) {
+class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats_krdrx_archive.db", null, 7) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE archive (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -172,6 +174,7 @@ class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats
             conversation_title TEXT NOT NULL DEFAULT '',
             identity_payload TEXT NOT NULL DEFAULT '',
             dedupe_key TEXT,
+            source_event_key TEXT,
             conversation_title_previous TEXT,
             identity_status TEXT NOT NULL DEFAULT 'legacy_unverified'
         )""")
@@ -183,6 +186,7 @@ class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats
         )""")
         db.execSQL("CREATE INDEX idx_archive_recent ON archive(conversation_title,received_at)")
         db.execSQL("CREATE UNIQUE INDEX idx_archive_dedupe_key ON archive(dedupe_key) WHERE dedupe_key IS NOT NULL")
+        db.execSQL("CREATE UNIQUE INDEX idx_archive_source_event_key ON archive(source_event_key) WHERE source_event_key IS NOT NULL")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -195,7 +199,9 @@ class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats
         message: String,
         time: Long,
         packageName: String,
-        conversationTitle: String = sender
+        conversationTitle: String = sender,
+        notificationKey: String? = null,
+        stableMessageId: String? = null
     ): Boolean {
         if (message.isBlank()) return false
         val safeSender = sender.take(250).ifBlank { "Pengirim tidak diketahui" }
@@ -208,6 +214,18 @@ class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats
         val fingerprint = MessageDigest.getInstance("SHA-256")
             .digest((identityPayload + "\u0000" + java.util.UUID.randomUUID()).toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
+        // Scope replay detection to one Android notification. Prefer a stable WhatsApp
+        // message ID; otherwise include author, timestamp and body to retain new messages.
+        val sourceEventKey = notificationKey?.takeIf(String::isNotBlank)?.let { key ->
+            val eventIdentity = if (!stableMessageId.isNullOrBlank()) {
+                listOf(packageName, key, "message_id", stableMessageId.trim())
+            } else {
+                listOf(packageName, key, "message", safeConversation, safeSender, time.toString(), safeMessage)
+            }
+            MessageDigest.getInstance("SHA-256")
+                .digest(eventIdentity.joinToString("\u0000").toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+        }
         val values = android.content.ContentValues().apply {
             put("sender", safeSender)
             put("message", safeMessage)
@@ -217,12 +235,13 @@ class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats
             put("conversation_title", safeConversation)
             put("identity_payload", identityPayload)
             putNull("dedupe_key")
+            if (sourceEventKey == null) putNull("source_event_key") else put("source_event_key", sourceEventKey)
             put("identity_status", "ambiguous")
         }
         val db = writableDatabase
         db.beginTransaction()
         try {
-            val result = db.insertOrThrow("archive", null, values)
+            val result = db.insertWithOnConflict("archive", null, values, SQLiteDatabase.CONFLICT_IGNORE)
             db.setTransactionSuccessful()
             return result != -1L
         } finally {
@@ -434,11 +453,13 @@ class WhatsAppNotificationListener : NotificationListenerService() {
                         message = item.text,
                         time = timestamp,
                         packageName = sbn.packageName,
-                        conversationTitle = conversation
+                        conversationTitle = conversation,
+                        notificationKey = sbn.key,
+                        stableMessageId = item.stableMessageId
                     )
 
                     if (didInsert) inserted++
-                    Log.d(TAG, "SQLite insert result=${if (didInsert) "inserted" else "duplicate-or-empty"} timestamp=$timestamp")
+                    Log.d(TAG, "SQLite insert result=${if (didInsert) "inserted" else "duplicate"} timestamp=$timestamp notificationKey=${sbn.key}")
                 }
             }
             val conversationId = MessageDigest.getInstance("SHA-256")
