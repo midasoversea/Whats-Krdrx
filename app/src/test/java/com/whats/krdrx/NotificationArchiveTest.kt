@@ -296,7 +296,7 @@ class NotificationArchiveTest {
             ))
             assertFalse(db.add(
                 sender = "Rina", message = "Hai", time = 150L, packageName = "com.whatsapp",
-                conversationTitle = "Project group", notificationKey = "wa-key-1", stableMessageId = "msg-1"
+                conversationTitle = "Project group", notificationKey = "wa-key-updated", stableMessageId = "msg-1"
             ))
             assertTrue(db.add(
                 sender = "Rina", message = "Hai", time = 100L, packageName = "com.whatsapp",
@@ -506,6 +506,41 @@ class NotificationArchiveTest {
             assertEquals("Old group", row.conversationTitle)
             assertEquals(1, queryCount(db.writableDatabase, "SELECT COUNT(*) FROM archive WHERE identity_status='ambiguous' AND dedupe_key IS NULL"))
             assertEquals(0, queryCount(db.writableDatabase, "SELECT COUNT(*) FROM archive WHERE fingerprint!='old-row'"))
+        }
+        context.deleteDatabase("whats_krdrx_archive.db")
+    }
+
+    @Test fun v6UpgradeAddsNotificationEventKeyWithoutChangingArchivedRows() {
+        val context = RuntimeEnvironment.getApplication()
+        context.deleteDatabase("whats_krdrx_archive.db")
+        val legacy = SQLiteDatabase.openOrCreateDatabase(context.getDatabasePath("whats_krdrx_archive.db"), null)
+        legacy.execSQL("""CREATE TABLE archive (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sender TEXT NOT NULL,
+            message TEXT NOT NULL,
+            received_at INTEGER NOT NULL,
+            fingerprint TEXT NOT NULL UNIQUE,
+            package_name TEXT NOT NULL DEFAULT '',
+            conversation_title TEXT NOT NULL DEFAULT '',
+            identity_payload TEXT NOT NULL DEFAULT '',
+            dedupe_key TEXT,
+            conversation_title_previous TEXT,
+            identity_status TEXT NOT NULL DEFAULT 'legacy_unverified'
+        )""")
+        legacy.execSQL("INSERT INTO archive(id,sender,message,received_at,fingerprint,package_name,conversation_title) VALUES(9,'Rina','Pesan lama',123,'v6-fingerprint','com.whatsapp','Project group')")
+        legacy.version = 6
+        legacy.close()
+
+        NotificationArchiveDb(context).use { db ->
+            val raw = db.readableDatabase
+            val columns = raw.rawQuery("PRAGMA table_info(archive)", null).use { cursor ->
+                buildSet { while (cursor.moveToNext()) add(cursor.getString(cursor.getColumnIndexOrThrow("name"))) }
+            }
+            assertTrue(columns.contains("source_event_key"))
+            assertEquals(1, queryCount(raw, "SELECT COUNT(*) FROM archive"))
+            assertEquals(9L, raw.rawQuery("SELECT id FROM archive", null).use { it.moveToFirst(); it.getLong(0) })
+            assertEquals("v6-fingerprint", raw.rawQuery("SELECT fingerprint FROM archive", null).use { it.moveToFirst(); it.getString(0) })
+            assertEquals(1, queryCount(raw, "SELECT COUNT(*) FROM archive WHERE source_event_key IS NULL"))
         }
         context.deleteDatabase("whats_krdrx_archive.db")
     }
