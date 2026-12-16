@@ -247,6 +247,69 @@ class NotificationArchiveTest {
         assertFalse(isArchiveableMessage("Menghapus obrolan terpilih", "Notifikasi sistem"))
     }
 
+    @Test fun unreadCountSuffixWithNewIsRemovedFromConversationFolderName() {
+        assertEquals("Project group", normalizeConversationTitle("Project group (8 pesan baru)"))
+        assertEquals("Project group", normalizeConversationTitle("Project group (2 messages new)"))
+        assertEquals("Project group", normalizeConversationTitle("Project group • 8 pesan baru"))
+        assertEquals("Project group", normalizeConversationTitle("Project group 8 pesan baru"))
+    }
+
+    @Test fun duplicateGroupMessageIsDeduplicatedAcrossNotificationUpdatesAndTitleCounts() {
+        val context = RuntimeEnvironment.getApplication()
+        context.deleteDatabase("whats_krdrx_archive.db")
+        NotificationArchiveDb(context).use { db ->
+            assertTrue(db.add(
+                sender = "Rina", message = "Rapat dimulai", time = 1_700_000_000_000L,
+                packageName = "com.whatsapp", conversationTitle = "Project group (2 pesan baru)",
+                notificationKey = "group-notification-v1"
+            ))
+            assertFalse(db.add(
+                sender = "Rina", message = "Rapat dimulai", time = 1_700_000_000_000L,
+                packageName = "com.whatsapp", conversationTitle = "Project group (8 pesan baru)",
+                notificationKey = "group-notification-v2"
+            ))
+            assertEquals(1, db.all().size)
+            assertEquals("Project group", db.all().single().conversationTitle)
+        }
+        context.deleteDatabase("whats_krdrx_archive.db")
+    }
+
+    @Test fun legacyExactDuplicateRowsAreHiddenButNotDeleted() {
+        val context = RuntimeEnvironment.getApplication()
+        context.deleteDatabase("whats_krdrx_archive.db")
+        NotificationArchiveDb(context).use { db ->
+            assertTrue(db.add("Rina", "Halo", 500L, "com.whatsapp", "Project group"))
+            val values = android.content.ContentValues().apply {
+                put("sender", "Rina")
+                put("message", "Halo")
+                put("received_at", 500L)
+                put("fingerprint", "legacy-duplicate-fingerprint")
+                put("package_name", "com.whatsapp")
+                put("conversation_title", "Project group")
+                put("identity_payload", "legacy")
+                putNull("dedupe_key")
+                putNull("source_event_key")
+                put("identity_status", "ambiguous")
+            }
+            assertTrue(db.writableDatabase.insert("archive", null, values) != -1L)
+            assertEquals(2, queryCount(db.writableDatabase, "SELECT COUNT(*) FROM archive"))
+            assertEquals(1, db.all().size)
+        }
+        context.deleteDatabase("whats_krdrx_archive.db")
+    }
+
+    @Test fun groupSummaryNotificationsAreRecognizedForEarlyFiltering() {
+        val summary = Notification.Builder(RuntimeEnvironment.getApplication())
+            .setGroup("whatsapp-group")
+            .setGroupSummary(true)
+            .build()
+        val child = Notification.Builder(RuntimeEnvironment.getApplication())
+            .setGroup("whatsapp-group")
+            .build()
+        assertTrue(isGroupSummaryNotification(summary))
+        assertFalse(isGroupSummaryNotification(child))
+    }
+
     @Test fun unreadCountVariantsShareStableGroupIdentity() {
         assertEquals(normalizeConversationTitle("Test apk"), normalizeConversationTitle("Test apk (2 pesan)"))
         assertEquals(normalizeConversationTitle("Test apk"), normalizeConversationTitle("Test apk (3 messages)"))
@@ -307,19 +370,19 @@ class NotificationArchiveTest {
         context.deleteDatabase("whats_krdrx_archive.db")
     }
 
-    @Test fun callbackRepeatsArePreservedAsAmbiguousWithoutVerifiedIdentity() {
+    @Test fun callbackReplaysAreDeduplicatedWithoutVerifiedMessageId() {
         val context = RuntimeEnvironment.getApplication()
         context.deleteDatabase("whats_krdrx_archive.db")
         NotificationArchiveDb(context).use { db ->
             assertTrue(db.add("Rina", "Hai", 100L, "com.whatsapp", "Test apk (2 pesan)"))
-            assertTrue(db.add("Rina", "Hai", 100L, "com.whatsapp", "Test apk (2 pesan)"))
-            assertTrue(db.add("Rina", "Hai", 100L, "com.whatsapp", "Test apk (2 pesan)"))
+            assertFalse(db.add("Rina", "Hai", 100L, "com.whatsapp", "Test apk (2 pesan)"))
+            assertFalse(db.add("Rina", "Hai", 100L, "com.whatsapp", "Test apk (2 pesan)"))
             assertTrue(db.add("Rina", "Hai", 101L, "com.whatsapp", "Test apk (2 pesan)"))
             assertTrue(db.add("Doni", "Pagi", 200L, "com.whatsapp", "Test apk (3 pesan)"))
             val rows = db.all()
-            assertEquals(5, rows.size)
-            assertEquals(5, queryCount(db.writableDatabase, "SELECT COUNT(*) FROM archive WHERE dedupe_key IS NULL"))
-            assertEquals(5, queryCount(db.writableDatabase, "SELECT COUNT(*) FROM archive WHERE identity_status='ambiguous'"))
+            assertEquals(3, rows.size)
+            assertEquals(3, queryCount(db.writableDatabase, "SELECT COUNT(*) FROM archive WHERE dedupe_key IS NULL"))
+            assertEquals(3, queryCount(db.writableDatabase, "SELECT COUNT(*) FROM archive WHERE identity_status='ambiguous'"))
             assertEquals(0, queryCount(db.writableDatabase, "SELECT COUNT(*) FROM archive WHERE identity_status NOT IN ('verified','legacy_unverified','ambiguous')"))
             assertEquals(setOf("Rina", "Doni"), rows.map { it.sender }.toSet())
             assertEquals(setOf("Test apk"), rows.map { normalizeConversationTitle(it.conversationTitle) }.toSet())
@@ -363,19 +426,19 @@ class NotificationArchiveTest {
         context.deleteDatabase("whats_krdrx_archive.db")
         val batch = listOf("Pertama", "Kedua", "Sama", "Sama")
         NotificationArchiveDb(context).use { db ->
-            batch.forEach { body ->
-                assertTrue(db.add(
+            batch.forEachIndexed { index, body ->
+                assertEquals(index != 3, db.add(
                     sender = "Rina", message = body, time = 120_000L, packageName = "com.whatsapp",
                     conversationTitle = "Project group"
                 ))
             }
-            batch.forEach { body ->
-                assertTrue(db.add(
+            batch.forEachIndexed { index, body ->
+                assertEquals(index != 3, db.add(
                     sender = "Rina", message = body, time = 180_000L, packageName = "com.whatsapp",
                     conversationTitle = "Project group"
                 ))
             }
-            assertEquals(8, db.all().size)
+            assertEquals(6, db.all().size)
         }
         context.deleteDatabase("whats_krdrx_archive.db")
     }
@@ -423,15 +486,15 @@ class NotificationArchiveTest {
         context.deleteDatabase("whats_krdrx_archive.db")
     }
 
-    @Test fun addsRemainAmbiguousAndAreNotDeduplicatedWithoutVerifiedIdentity() {
+    @Test fun addsWithoutStableIdsDeduplicateExactSameTimestampEvents() {
         val context = RuntimeEnvironment.getApplication()
         context.deleteDatabase("whats_krdrx_archive.db")
         NotificationArchiveDb(context).use { db ->
             assertTrue(db.add("Rina", "Hai", 100L, "com.whatsapp", "Project group"))
             assertTrue(db.add("Rina", "Hai", 140L, "com.whatsapp", "Project group"))
-            assertTrue(db.add("Rina", "Hai", 100L, "com.whatsapp", "Project group"))
-            assertEquals(3, db.all().size)
-            assertEquals(3, queryCount(db.writableDatabase, "SELECT COUNT(*) FROM archive WHERE identity_status='ambiguous' AND dedupe_key IS NULL"))
+            assertFalse(db.add("Rina", "Hai", 100L, "com.whatsapp", "Project group"))
+            assertEquals(2, db.all().size)
+            assertEquals(2, queryCount(db.writableDatabase, "SELECT COUNT(*) FROM archive WHERE identity_status='ambiguous' AND dedupe_key IS NULL"))
         }
         context.deleteDatabase("whats_krdrx_archive.db")
     }

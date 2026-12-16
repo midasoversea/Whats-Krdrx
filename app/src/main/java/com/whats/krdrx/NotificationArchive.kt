@@ -157,7 +157,7 @@ internal fun normalizeConversationTitle(value: String): String =
     Normalizer.normalize(value, Normalizer.Form.NFKC)
         .replace(Regex("\\p{Cf}"), "")
         .replace(Regex("[\\p{Z}\\s]+"), " ")
-        .replace(Regex("""(?iu)\s*(?:\(\s*\d+\s+(?:pesan|messages?)\s*\)|[\u2022\u00B7-]\s*\d+\s+(?:pesan|messages?))\s*$"""), "")
+        .replace(Regex("""(?iu)\s*(?:\(\s*\d+\s+(?:(?:baru|new)\s+)?(?:pesan|messages?)(?:\s+(?:baru|new))?\s*\)|(?:[\u2022\u00B7-]\s*)?\d+\s+(?:(?:baru|new)\s+)?(?:pesan|messages?)(?:\s+(?:baru|new))?)\s*$"""), "")
         .trim()
 
 private fun normalizeText(value: String): String = value.replace(Regex("\\s+"), " ").trim()
@@ -214,14 +214,13 @@ class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats
         val fingerprint = MessageDigest.getInstance("SHA-256")
             .digest((identityPayload + "\u0000" + java.util.UUID.randomUUID()).toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
-        // Scope replay detection to one Android notification. Prefer a stable WhatsApp
-        // message ID; otherwise include author, timestamp and body to retain new messages.
-        val eventIdentity = when {
-            !stableMessageId.isNullOrBlank() ->
-                listOf(packageName, safeConversation, "message_id", stableMessageId.trim())
-            !notificationKey.isNullOrBlank() ->
-                listOf(packageName, notificationKey, "message", safeConversation, safeSender, time.toString(), safeMessage)
-            else -> null
+        // Deduplicate the same message across notification updates, including group batches
+        // where Android changes the notification key or unread-count suffix.
+        // Different timestamps or stable message IDs remain distinct.
+        val eventIdentity = if (!stableMessageId.isNullOrBlank()) {
+            listOf(packageName, safeConversation, "message_id", stableMessageId.trim())
+        } else {
+            listOf(packageName, safeConversation, "message", safeSender, time.toString(), safeMessage)
         }
         val sourceEventKey = eventIdentity?.let { identity ->
             MessageDigest.getInstance("SHA-256")
@@ -263,6 +262,10 @@ class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats
         // Keep legacy noise out of the UI without deleting any stored archive rows.
         return rows.filterNot { row ->
             isMessageCountSummary(row.message) || isNonChatProcessNotification(row.conversationTitle)
+        }.distinctBy { row ->
+            // Hide exact legacy callback duplicates without deleting historical database rows.
+            listOf(normalizeConversationTitle(row.conversationTitle), row.sender, row.receivedAt.toString(), row.message)
+                .joinToString("\u0000")
         }
     }
 
@@ -392,6 +395,9 @@ internal fun parseNotification(extras: Bundle, postTime: Long): ParsedNotificati
     return ParsedNotification(styledTitle, false, listOf(ParsedChatMessage(body, null, postTime, timestampReliable = false)))
 }
 
+internal fun isGroupSummaryNotification(notification: Notification): Boolean =
+    notification.flags and Notification.FLAG_GROUP_SUMMARY != 0
+
 internal fun isCallNotification(notification: Notification): Boolean {
     if (notification.category == Notification.CATEGORY_CALL || notification.category == Notification.CATEGORY_MISSED_CALL) return true
     val template = notification.extras?.getCharSequence(Notification.EXTRA_TEMPLATE)?.toString().orEmpty()
@@ -424,6 +430,10 @@ class WhatsAppNotificationListener : NotificationListenerService() {
             return
         }
         val notification = sbn.notification ?: run { Log.d(TAG, "Filtered: missing notification"); return }
+        if (isGroupSummaryNotification(notification)) {
+            Log.i(TAG, "Filtered group summary notification")
+            return
+        }
         val extras = notification.extras ?: run { Log.d(TAG, "Filtered: missing extras"); return }
         val keys = runCatching { extras.keySet().sorted() }.getOrDefault(emptyList())
         Log.d(TAG, "Notification metadata category=${notification.category} extras=$keys")

@@ -76,8 +76,8 @@ private fun archiveConversationLabel(value: String): String =
     Normalizer.normalize(value, Normalizer.Form.NFKC)
         .replace(Regex("\\p{Cf}"), "")
         .replace(Regex("[\\p{Z}\\s]+"), " ")
-        .replace(Regex("""(?iu)\s*\(\s*\d+\s+(?:pesan|messages?)\s*\)\s*$"""), "")
-        .replace(Regex("""(?iu)\s*[•·-]\s*\d+\s+(?:pesan|messages?)\s*$"""), "")
+        .replace(Regex("""(?iu)\s*\(\s*\d+\s+(?:(?:baru|new)\s+)?(?:pesan|messages?)(?:\s+(?:baru|new))?\s*\)\s*$"""), "")
+        .replace(Regex("""(?iu)\s*(?:[•·-]\s*)?\d+\s+(?:(?:baru|new)\s+)?(?:pesan|messages?)(?:\s+(?:baru|new))?\s*$"""), "")
         .trim()
 
 private fun archiveConversationKey(value: String): String =
