@@ -371,8 +371,8 @@ internal fun parseNotification(extras: Bundle, postTime: Long): ParsedNotificati
     val seenStableIds = mutableSetOf<String>()
     val styled = (messagingStyleMessages(extras, Notification.EXTRA_HISTORIC_MESSAGES) +
         messagingStyleMessages(extras, Notification.EXTRA_MESSAGES))
-        // Preserve identical messages without IDs; occurrence-aware DB fingerprints distinguish
-        // separate sends while making a replay of the same notification idempotent.
+        // Keep messages without stable IDs. The database deduplicates callback replays
+        // using stable message IDs or a notification-scoped content/timestamp identity.
         .filter { it.stableMessageId?.let(seenStableIds::add) ?: true }
         .sortedBy { it.timestamp }
     if (styled.isNotEmpty()) {
