@@ -14,6 +14,134 @@ import android.util.Log
 import java.security.MessageDigest
 import java.text.Normalizer
 
+private fun archiveColumns(db: SQLiteDatabase): Set<String> = db.rawQuery("PRAGMA table_info(archive)", null).use { c ->
+    val name = c.getColumnIndexOrThrow("name")
+    buildSet { while (c.moveToNext()) add(c.getString(name)) }
+}
+
+/** Conservative, lossless migration. Existing IDs and fingerprints are immutable archival data. */
+private fun migrateToV6(db: SQLiteDatabase, oldVersion: Int) {
+    require(db.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name='archive'", null).use { it.moveToFirst() }) {
+        "archive table missing during migration"
+    }
+    var columns = archiveColumns(db)
+    val required = setOf("id", "sender", "message", "received_at", "fingerprint")
+    check(columns.containsAll(required)) { "archive missing base columns: ${required - columns}" }
+    val hadConversationTitle = "conversation_title" in columns
+    if ("package_name" !in columns) db.execSQL("ALTER TABLE archive ADD COLUMN package_name TEXT NOT NULL DEFAULT ''")
+    columns = archiveColumns(db)
+    val hasConversationColumn = "conversation" in columns
+    val hasConversationLineage = hasConversationColumn && oldVersion in 3..4
+    if ("conversation_title" !in columns) db.execSQL("ALTER TABLE archive ADD COLUMN conversation_title TEXT NOT NULL DEFAULT ''")
+    columns = archiveColumns(db)
+    if ("conversation_title_previous" !in columns) db.execSQL("ALTER TABLE archive ADD COLUMN conversation_title_previous TEXT")
+    if ("identity_payload" !in columns) db.execSQL("ALTER TABLE archive ADD COLUMN identity_payload TEXT NOT NULL DEFAULT ''")
+    if ("dedupe_key" !in columns) db.execSQL("ALTER TABLE archive ADD COLUMN dedupe_key TEXT")
+    if ("identity_status" !in columns) db.execSQL("ALTER TABLE archive ADD COLUMN identity_status TEXT NOT NULL DEFAULT 'legacy_unverified'")
+    columns = archiveColumns(db)
+    check(columns.containsAll(required + setOf("package_name", "conversation_title", "conversation_title_previous", "identity_payload", "dedupe_key", "identity_status"))) {
+        "archive schema incomplete after migration"
+    }
+    db.execSQL("""CREATE TABLE IF NOT EXISTS archive_migration_conflicts (
+        archive_id INTEGER PRIMARY KEY,
+        existing_title TEXT NOT NULL,
+        candidate_conversation TEXT NOT NULL,
+        reason TEXT NOT NULL
+    )""")
+
+    val beforeIds = mutableListOf<Long>()
+    val beforeFingerprints = mutableMapOf<Long, String>()
+    db.rawQuery("SELECT id,fingerprint FROM archive ORDER BY id", null).use { c ->
+        while (c.moveToNext()) { beforeIds += c.getLong(0); beforeFingerprints[c.getLong(0)] = c.getString(1) }
+    }
+    val beforeCount = beforeIds.size
+    var filled = 0
+    var corrected = 0
+    var preservedAmbiguous = 0
+    data class LegacyRow(val id: Long, val sender: String, val title: String, val packageName: String, val message: String, val time: Long, val canonical: String)
+    val legacyRows = mutableListOf<LegacyRow>()
+    db.rawQuery("SELECT id,sender,conversation_title,package_name,message,received_at${if ("conversation" in columns) ",conversation" else ""} FROM archive", null).use { c ->
+        while (c.moveToNext()) {
+            legacyRows += LegacyRow(c.getLong(0), c.getString(1).orEmpty(), c.getString(2).orEmpty(), c.getString(3).orEmpty(), c.getString(4).orEmpty(), c.getLong(5), if ("conversation" in columns) c.getString(6).orEmpty() else "")
+        }
+    }
+    legacyRows.forEach { row ->
+            val id = row.id
+            val sender = row.sender
+            val title = row.title
+            val packageName = row.packageName
+            val message = row.message
+            val time = row.time
+            val canonical = row.canonical
+            val v5HasConversationTitle = oldVersion == 5 && hadConversationTitle && hasConversationColumn && canonical.isNotBlank()
+            // f20c103 v5 could copy sender into a blank title. This exact v5 shape is evidence;
+            // retain the replaced value before correction so the migration is auditable.
+            val repairedV5Title = v5HasConversationTitle && title.isNotBlank() && title == sender && title != canonical
+            val filledV5BlankTitle = v5HasConversationTitle && title.isBlank()
+            val v5TitleConflict = v5HasConversationTitle && title.isNotBlank() && title != canonical && !repairedV5Title
+            val provenTitle = hasConversationLineage && canonical.isNotBlank() && (title.isBlank() || title == canonical)
+            val titleProven = provenTitle || repairedV5Title || filledV5BlankTitle ||
+                (v5HasConversationTitle && title == canonical)
+            val finalTitle = when {
+                repairedV5Title -> canonical
+                filledV5BlankTitle -> canonical
+                title.isNotBlank() -> title
+                provenTitle -> canonical
+                else -> sender
+            }
+            if (title.isBlank()) {
+                db.execSQL("UPDATE archive SET conversation_title=? WHERE id=?", arrayOf(finalTitle, id))
+                filled++
+            }
+            if (repairedV5Title) {
+                db.execSQL("UPDATE archive SET conversation_title_previous=?,conversation_title=? WHERE id=?", arrayOf(title, canonical, id))
+                corrected++
+            }
+            if (v5TitleConflict) {
+                db.execSQL(
+                    "INSERT INTO archive_migration_conflicts(archive_id,existing_title,candidate_conversation,reason) VALUES(?,?,?,?)",
+                    arrayOf(id, title, canonical, "v5 title conflicts with conversation and is not the validated sender-copy pattern")
+                )
+            }
+            val uncertain = when {
+                v5TitleConflict -> true
+                repairedV5Title || titleProven -> false
+                oldVersion <= 2 -> false
+                else -> true
+            }
+            if (uncertain && title.isNotBlank()) preservedAmbiguous++
+            val payload = listOf(packageName, finalTitle, sender, time.toString(), message).joinToString("\u0000")
+            db.execSQL("UPDATE archive SET identity_payload=?,identity_status=? WHERE id=?", arrayOf(payload, if (uncertain) "ambiguous" else "legacy_unverified", id))
+    }
+    // Inspect legacy keys before neutralizing them; extras in this repository are not a proven ID contract.
+    val legacyCollisionGroups = db.rawQuery("SELECT COUNT(*) FROM (SELECT dedupe_key FROM archive WHERE dedupe_key IS NOT NULL GROUP BY dedupe_key HAVING COUNT(*)>1)", null).use { it.moveToFirst(); it.getInt(0) }
+    db.execSQL("UPDATE archive SET dedupe_key=NULL, identity_status='ambiguous' WHERE dedupe_key IS NOT NULL")
+    // Keys have been checked and all unverified keys neutralized; the partial index is safe.
+    db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_archive_dedupe_key ON archive(dedupe_key) WHERE dedupe_key IS NOT NULL")
+    db.execSQL("DROP INDEX IF EXISTS idx_archive_recent")
+    db.execSQL("CREATE INDEX idx_archive_recent ON archive(conversation_title,received_at)")
+
+    val afterIds = mutableListOf<Long>()
+    var fingerprintChanges = 0
+    db.rawQuery("SELECT id,fingerprint FROM archive ORDER BY id", null).use { c ->
+        while (c.moveToNext()) {
+            val id = c.getLong(0); afterIds += id
+            if (beforeFingerprints[id] != c.getString(1)) fingerprintChanges++
+        }
+    }
+    check(beforeCount == afterIds.size) { "archive migration changed row count: $beforeCount -> ${afterIds.size}" }
+    check(beforeIds == afterIds) { "archive migration changed the exact row ID set" }
+    check(fingerprintChanges == 0) { "archive migration changed $fingerprintChanges fingerprints" }
+    val nullKeys = db.rawQuery("SELECT COUNT(*) FROM archive WHERE dedupe_key IS NULL", null).use { it.moveToFirst(); it.getInt(0) }
+    val collisionGroups = db.rawQuery("SELECT COUNT(*) FROM (SELECT dedupe_key FROM archive WHERE dedupe_key IS NOT NULL GROUP BY dedupe_key HAVING COUNT(*)>1)", null).use { it.moveToFirst(); it.getInt(0) }
+    val statuses = mutableMapOf<String, Int>()
+    db.rawQuery("SELECT identity_status,COUNT(*) FROM archive GROUP BY identity_status", null).use { c -> while (c.moveToNext()) statuses[c.getString(0)] = c.getInt(1) }
+    check(collisionGroups == 0) { "dedupe key collisions remain: $collisionGroups" }
+    check(nullKeys == afterIds.size) { "unverified rows unexpectedly have keys" }
+    check(statuses.keys.all { it in setOf("verified", "legacy_unverified", "ambiguous") }) { "unexpected identity statuses: $statuses" }
+    Log.i(TAG, "v6 migration audit rows=$beforeCount->${afterIds.size} filledTitles=$filled correctedTitles=$corrected preservedAmbiguous=$preservedAmbiguous fingerprintChanges=$fingerprintChanges statuses=$statuses nullKeys=$nullKeys legacyCollisionGroups=$legacyCollisionGroups collisionGroups=$collisionGroups")
+}
+
 data class ArchivedNotification(
     val id: Long,
     val sender: String,
@@ -27,12 +155,12 @@ internal fun normalizeConversationTitle(value: String): String =
     Normalizer.normalize(value, Normalizer.Form.NFKC)
         .replace(Regex("\\p{Cf}"), "")
         .replace(Regex("[\\p{Z}\\s]+"), " ")
-        .replace(Regex("""(?iu)\s*(?:\(\s*\d+\s+(?:pesan|messages?)\s*\)|[•·-]\s*\d+\s+(?:pesan|messages?))\s*$"""), "")
+        .replace(Regex("""(?iu)\s*(?:\(\s*\d+\s+(?:pesan|messages?)\s*\)|[\u2022\u00B7-]\s*\d+\s+(?:pesan|messages?))\s*$"""), "")
         .trim()
 
 private fun normalizeText(value: String): String = value.replace(Regex("\\s+"), " ").trim()
 
-class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats_krdrx_archive.db", null, 5) {
+class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats_krdrx_archive.db", null, 6) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE archive (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -41,28 +169,24 @@ class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats
             received_at INTEGER NOT NULL,
             fingerprint TEXT NOT NULL UNIQUE,
             package_name TEXT NOT NULL DEFAULT '',
-            conversation_title TEXT NOT NULL DEFAULT ''
+            conversation_title TEXT NOT NULL DEFAULT '',
+            identity_payload TEXT NOT NULL DEFAULT '',
+            dedupe_key TEXT,
+            conversation_title_previous TEXT,
+            identity_status TEXT NOT NULL DEFAULT 'legacy_unverified'
+        )""")
+        db.execSQL("""CREATE TABLE archive_migration_conflicts (
+            archive_id INTEGER PRIMARY KEY,
+            existing_title TEXT NOT NULL,
+            candidate_conversation TEXT NOT NULL,
+            reason TEXT NOT NULL
         )""")
         db.execSQL("CREATE INDEX idx_archive_recent ON archive(conversation_title,received_at)")
+        db.execSQL("CREATE UNIQUE INDEX idx_archive_dedupe_key ON archive(dedupe_key) WHERE dedupe_key IS NOT NULL")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        if (oldVersion < 2) {
-            val hasPackageName = db.rawQuery("PRAGMA table_info(archive)", null).use { cursor ->
-                val index = cursor.getColumnIndex("name")
-                var found = false
-                while (cursor.moveToNext()) if (index >= 0 && cursor.getString(index) == "package_name") found = true
-                found
-            }
-            if (!hasPackageName) db.execSQL("ALTER TABLE archive ADD COLUMN package_name TEXT NOT NULL DEFAULT ''")
-        }
-        if (oldVersion < 5) {
-            db.execSQL("ALTER TABLE archive ADD COLUMN conversation_title TEXT NOT NULL DEFAULT ''")
-            // Existing rows remain readable and retain their previous folder label.
-            db.execSQL("UPDATE archive SET conversation_title = sender WHERE conversation_title = ''")
-        }
-        db.execSQL("DROP INDEX IF EXISTS idx_archive_recent")
-        db.execSQL("CREATE INDEX idx_archive_recent ON archive(conversation_title,received_at)")
+        migrateToV6(db, oldVersion)
     }
 
     /** Stores an individual author and a separate, stable conversation label. */
@@ -71,34 +195,19 @@ class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats
         message: String,
         time: Long,
         packageName: String,
-        conversationTitle: String = sender,
-        stableMessageId: String? = null,
-        notificationKey: String? = null,
-        occurrence: Int = 0,
-        messageTimestampReliable: Boolean = true
+        conversationTitle: String = sender
     ): Boolean {
         if (message.isBlank()) return false
         val safeSender = sender.take(250).ifBlank { "Pengirim tidak diketahui" }
         val safeMessage = message.take(4000)
         val safeConversation = normalizeConversationTitle(conversationTitle).take(250).ifBlank { safeSender }
-        val safeStableMessageId = stableMessageId?.trim()?.takeIf(String::isNotEmpty)
-        val messageIdentity = safeStableMessageId?.let { "id:$it" }
-            ?: if (messageTimestampReliable) {
-                "timestamp:$time|occurrence:$occurrence"
-            } else {
-                // postTime changes when a notification is reposted. The notification record key
-                // and this message's occurrence in its ordered batch remain stable across updates.
-                "notification:${notificationKey.orEmpty()}|occurrence:$occurrence"
-            }
-        val digestInput = "$packageName\u0000$safeConversation\u0000$safeSender\u0000$safeMessage\u0000$messageIdentity"
-        fun fingerprintOf(value: String) = MessageDigest.getInstance("SHA-256")
-            .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
-        val fingerprint = fingerprintOf(digestInput)
-        // Version 5 rows written before this identity scheme used the original timestamp-based
-        // SHA-256 input. Recognize those exact rows to avoid inserting them again after upgrade.
-        val legacyFingerprint = if (messageTimestampReliable && occurrence == 0) {
-            fingerprintOf("$packageName\u0000$safeConversation\u0000$safeSender\u0000$time\u0000$safeMessage")
-        } else null
+        // Generic extras and notification metadata do not prove a stable, unique source ID.
+        // Preserve every delivery until that contract is established; never infer identity from text/time.
+        val identityPayload = listOf(packageName, safeConversation, safeSender, time.toString(), safeMessage)
+            .joinToString("\u0000")
+        val fingerprint = MessageDigest.getInstance("SHA-256")
+            .digest((identityPayload + "\u0000" + java.util.UUID.randomUUID()).toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
         val values = android.content.ContentValues().apply {
             put("sender", safeSender)
             put("message", safeMessage)
@@ -106,21 +215,14 @@ class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats
             put("fingerprint", fingerprint)
             put("package_name", packageName)
             put("conversation_title", safeConversation)
+            put("identity_payload", identityPayload)
+            putNull("dedupe_key")
+            put("identity_status", "ambiguous")
         }
         val db = writableDatabase
         db.beginTransaction()
         try {
-            if (legacyFingerprint != null) {
-                val legacyRowExists = db.rawQuery(
-                    "SELECT 1 FROM archive WHERE fingerprint = ? LIMIT 1",
-                    arrayOf(legacyFingerprint)
-                ).use { it.moveToFirst() }
-                if (legacyRowExists) {
-                    db.setTransactionSuccessful()
-                    return false
-                }
-            }
-            val result = db.insertWithOnConflict("archive", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+            val result = db.insertOrThrow("archive", null, values)
             db.setTransactionSuccessful()
             return result != -1L
         } finally {
@@ -143,7 +245,17 @@ class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats
         }
     }
 
-    fun clearAll() { writableDatabase.delete("archive", null, null) }
+    fun clearAll() {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("archive", null, null)
+            db.delete("archive_migration_conflicts", null, null)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
 }
 
 internal data class ParsedChatMessage(
@@ -306,15 +418,11 @@ class WhatsAppNotificationListener : NotificationListenerService() {
         }
         val group = result.isGroup
         var inserted = 0
-        val occurrences = mutableMapOf<Pair<String, String>, Int>()
         try {
             NotificationArchiveDb(applicationContext).use { db ->
                 result.messages.forEach { item ->
                     val conversation = result.conversationTitle.ifBlank { item.sender ?: titleFallback(extras) }
                     val author = if (group) item.sender ?: "Pengirim tidak diketahui" else item.sender ?: conversation
-                    val occurrenceKey = author to item.text
-                    val occurrence = occurrences.getOrDefault(occurrenceKey, 0)
-                    occurrences[occurrenceKey] = occurrence + 1
                     val timestamp = item.timestamp.takeIf { it > 0 } ?: sbn.postTime
                     val filterTitle = "${result.conversationTitle} ${titleFallback(extras)}"
                     if (!isArchiveableMessage(filterTitle, item.text)) {
@@ -326,11 +434,7 @@ class WhatsAppNotificationListener : NotificationListenerService() {
                         message = item.text,
                         time = timestamp,
                         packageName = sbn.packageName,
-                        conversationTitle = conversation,
-                        stableMessageId = item.stableMessageId,
-                        notificationKey = sbn.key,
-                        occurrence = occurrence,
-                        messageTimestampReliable = item.timestampReliable
+                        conversationTitle = conversation
                     )
 
                     if (didInsert) inserted++

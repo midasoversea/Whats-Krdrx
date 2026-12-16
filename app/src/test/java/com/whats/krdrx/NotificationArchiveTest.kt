@@ -16,6 +16,9 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [30])
 class NotificationArchiveTest {
+    private fun queryCount(db: SQLiteDatabase, sql: String): Int =
+        db.rawQuery(sql, null).use { it.moveToFirst(); it.getInt(0) }
+
     private fun message(text: String, sender: String, timestamp: Long): Bundle = Bundle().apply {
         putCharSequence("text", text)
         putLong("time", timestamp)
@@ -78,9 +81,7 @@ class NotificationArchiveTest {
                     message = item.text,
                     time = item.timestamp,
                     packageName = "com.whatsapp",
-                    conversationTitle = parsed.conversationTitle,
-                    stableMessageId = item.stableMessageId,
-                    messageTimestampReliable = item.timestampReliable
+                    conversationTitle = parsed.conversationTitle
                 ))
             }
             assertEquals(2, db.all().size)
@@ -112,9 +113,7 @@ class NotificationArchiveTest {
                     message = item.text,
                     time = item.timestamp,
                     packageName = "com.whatsapp",
-                    conversationTitle = parsed.conversationTitle,
-                    stableMessageId = item.stableMessageId,
-                    messageTimestampReliable = item.timestampReliable
+                    conversationTitle = parsed.conversationTitle
                 ))
             }
             assertEquals(2, db.all().size)
@@ -253,38 +252,39 @@ class NotificationArchiveTest {
         assertEquals(normalizeConversationTitle("Test apk"), normalizeConversationTitle("Test apk (3 messages)"))
     }
 
-    @Test fun duplicateDeliveryIsIdempotentAndRowsCanBeRetrievedByConversation() {
+    @Test fun callbackRepeatsArePreservedAsAmbiguousWithoutVerifiedIdentity() {
         val context = RuntimeEnvironment.getApplication()
         context.deleteDatabase("whats_krdrx_archive.db")
         NotificationArchiveDb(context).use { db ->
             assertTrue(db.add("Rina", "Hai", 100L, "com.whatsapp", "Test apk (2 pesan)"))
-            assertFalse(db.add("Rina", "Hai", 100L, "com.whatsapp", "Test apk (2 pesan)"))
-            assertTrue(db.add("Rina", "Hai", 100L, "com.whatsapp", "Test apk (2 pesan)", occurrence = 1))
+            assertTrue(db.add("Rina", "Hai", 100L, "com.whatsapp", "Test apk (2 pesan)"))
+            assertTrue(db.add("Rina", "Hai", 100L, "com.whatsapp", "Test apk (2 pesan)"))
             assertTrue(db.add("Rina", "Hai", 101L, "com.whatsapp", "Test apk (2 pesan)"))
             assertTrue(db.add("Doni", "Pagi", 200L, "com.whatsapp", "Test apk (3 pesan)"))
             val rows = db.all()
-            assertEquals(4, rows.size)
+            assertEquals(5, rows.size)
+            assertEquals(5, queryCount(db.writableDatabase, "SELECT COUNT(*) FROM archive WHERE dedupe_key IS NULL"))
+            assertEquals(5, queryCount(db.writableDatabase, "SELECT COUNT(*) FROM archive WHERE identity_status='ambiguous'"))
+            assertEquals(0, queryCount(db.writableDatabase, "SELECT COUNT(*) FROM archive WHERE identity_status NOT IN ('verified','legacy_unverified','ambiguous')"))
             assertEquals(setOf("Rina", "Doni"), rows.map { it.sender }.toSet())
             assertEquals(setOf("Test apk"), rows.map { normalizeConversationTitle(it.conversationTitle) }.toSet())
         }
         context.deleteDatabase("whats_krdrx_archive.db")
     }
 
-    @Test fun sameNotificationUpdateWithDifferentPostTimeDoesNotDuplicate() {
+    @Test fun sameNotificationUpdateIsNotDeduplicatedWithoutVerifiedIdentity() {
         val context = RuntimeEnvironment.getApplication()
         context.deleteDatabase("whats_krdrx_archive.db")
         NotificationArchiveDb(context).use { db ->
             assertTrue(db.add(
                 sender = "Rina", message = "Hai", time = 120_000L, packageName = "com.whatsapp",
-                conversationTitle = "Project group", notificationKey = "stable-notification-key",
-                occurrence = 0, messageTimestampReliable = false
+                conversationTitle = "Project group"
             ))
-            assertFalse(db.add(
+            assertTrue(db.add(
                 sender = "Rina", message = "Hai", time = 180_000L, packageName = "com.whatsapp",
-                conversationTitle = "Project group", notificationKey = "stable-notification-key",
-                occurrence = 0, messageTimestampReliable = false
+                conversationTitle = "Project group"
             ))
-            assertEquals(1, db.all().size)
+            assertEquals(2, db.all().size)
         }
         context.deleteDatabase("whats_krdrx_archive.db")
     }
@@ -303,64 +303,50 @@ class NotificationArchiveTest {
         context.deleteDatabase("whats_krdrx_archive.db")
     }
 
-    @Test fun severalMessagesInBatchUseStableOccurrencesAndReplayIdempotently() {
+    @Test fun severalMessagesInBatchAndCallbackReplayArePreservedWithoutVerifiedIdentity() {
         val context = RuntimeEnvironment.getApplication()
         context.deleteDatabase("whats_krdrx_archive.db")
         val batch = listOf("Pertama", "Kedua", "Sama", "Sama")
         NotificationArchiveDb(context).use { db ->
-            val occurrences = mutableMapOf<Pair<String, String>, Int>()
             batch.forEach { body ->
-                val key = "Rina" to body
-                val occurrence = occurrences.getOrDefault(key, 0)
-                occurrences[key] = occurrence + 1
                 assertTrue(db.add(
                     sender = "Rina", message = body, time = 120_000L, packageName = "com.whatsapp",
-                    conversationTitle = "Project group", notificationKey = "group-key",
-                    occurrence = occurrence, messageTimestampReliable = false
+                    conversationTitle = "Project group"
                 ))
             }
-            val replayOccurrences = mutableMapOf<Pair<String, String>, Int>()
             batch.forEach { body ->
-                val key = "Rina" to body
-                val occurrence = replayOccurrences.getOrDefault(key, 0)
-                replayOccurrences[key] = occurrence + 1
-                assertFalse(db.add(
+                assertTrue(db.add(
                     sender = "Rina", message = body, time = 180_000L, packageName = "com.whatsapp",
-                    conversationTitle = "Project group", notificationKey = "group-key",
-                    occurrence = occurrence, messageTimestampReliable = false
+                    conversationTitle = "Project group"
                 ))
             }
-            assertEquals(4, db.all().size)
+            assertEquals(8, db.all().size)
         }
         context.deleteDatabase("whats_krdrx_archive.db")
     }
 
-    @Test fun resentHistoricalBatchDoesNotRepeatRows() {
+    @Test fun resentHistoricalBatchPreservesRowsWithoutVerifiedIdentity() {
         val context = RuntimeEnvironment.getApplication()
         context.deleteDatabase("whats_krdrx_archive.db")
         NotificationArchiveDb(context).use { db ->
             assertTrue(db.add(
                 sender = "Rina", message = "Awal", time = 120_000L, packageName = "com.whatsapp",
-                conversationTitle = "Project group", notificationKey = "group-key",
-                occurrence = 0, messageTimestampReliable = false
+                conversationTitle = "Project group"
             ))
             assertTrue(db.add(
                 sender = "Doni", message = "Lanjut", time = 120_000L, packageName = "com.whatsapp",
-                conversationTitle = "Project group", notificationKey = "group-key",
-                occurrence = 0, messageTimestampReliable = false
+                conversationTitle = "Project group"
             ))
-            // The same historic messages in a later callback have a new postTime but identical identities.
-            assertFalse(db.add(
+            // The same historic messages in a later callback are retained absent a proven identity contract.
+            assertTrue(db.add(
                 sender = "Rina", message = "Awal", time = 180_000L, packageName = "com.whatsapp",
-                conversationTitle = "Project group", notificationKey = "group-key",
-                occurrence = 0, messageTimestampReliable = false
+                conversationTitle = "Project group"
             ))
-            assertFalse(db.add(
+            assertTrue(db.add(
                 sender = "Doni", message = "Lanjut", time = 180_000L, packageName = "com.whatsapp",
-                conversationTitle = "Project group", notificationKey = "group-key",
-                occurrence = 0, messageTimestampReliable = false
+                conversationTitle = "Project group"
             ))
-            assertEquals(2, db.all().size)
+            assertEquals(4, db.all().size)
         }
         context.deleteDatabase("whats_krdrx_archive.db")
     }
@@ -371,56 +357,73 @@ class NotificationArchiveTest {
         NotificationArchiveDb(context).use { db ->
             assertTrue(db.add(
                 sender = "Rina", message = "Pesan satu", time = 120_000L, packageName = "com.whatsapp",
-                conversationTitle = "Project group", notificationKey = "group-key",
-                occurrence = 0, messageTimestampReliable = false
+                conversationTitle = "Project group"
             ))
             assertTrue(db.add(
                 sender = "Rina", message = "Pesan dua", time = 180_000L, packageName = "com.whatsapp",
-                conversationTitle = "Project group", notificationKey = "group-key",
-                occurrence = 0, messageTimestampReliable = false
+                conversationTitle = "Project group"
             ))
             assertEquals(2, db.all().size)
         }
         context.deleteDatabase("whats_krdrx_archive.db")
     }
 
-    @Test fun stableMessageIdsDeduplicateSameIdAndKeepDifferentIdsInSameConversation() {
+    @Test fun addsRemainAmbiguousAndAreNotDeduplicatedWithoutVerifiedIdentity() {
         val context = RuntimeEnvironment.getApplication()
         context.deleteDatabase("whats_krdrx_archive.db")
         NotificationArchiveDb(context).use { db ->
-            assertTrue(db.add("Rina", "Hai", 100L, "com.whatsapp", "Project group", stableMessageId = "message-42"))
-            assertFalse(db.add("Rina", "Hai", 140L, "com.whatsapp", "Project group", stableMessageId = "message-42"))
-            assertTrue(db.add("Rina", "Hai", 100L, "com.whatsapp", "Project group", stableMessageId = "message-43"))
-            assertEquals(2, db.all().size)
+            assertTrue(db.add("Rina", "Hai", 100L, "com.whatsapp", "Project group"))
+            assertTrue(db.add("Rina", "Hai", 140L, "com.whatsapp", "Project group"))
+            assertTrue(db.add("Rina", "Hai", 100L, "com.whatsapp", "Project group"))
+            assertEquals(3, db.all().size)
+            assertEquals(3, queryCount(db.writableDatabase, "SELECT COUNT(*) FROM archive WHERE identity_status='ambiguous' AND dedupe_key IS NULL"))
         }
         context.deleteDatabase("whats_krdrx_archive.db")
     }
 
-    @Test fun previousVersionFiveFingerprintMatchesWhenCallbackAddsStableId() {
+    @Test fun clearAllDeletesArchiveAndMigrationConflicts() {
         val context = RuntimeEnvironment.getApplication()
         context.deleteDatabase("whats_krdrx_archive.db")
         NotificationArchiveDb(context).use { db ->
-            val packageName = "com.whatsapp"
-            val conversation = "Project group"
-            val sender = "Rina"
-            val message = "Hai"
-            val time = 100L
-            val oldInput = "$packageName\u0000$conversation\u0000$sender\u0000$time\u0000$message"
-            val oldFingerprint = java.security.MessageDigest.getInstance("SHA-256")
-                .digest(oldInput.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
-            val values = android.content.ContentValues().apply {
-                put("sender", sender)
-                put("message", message)
-                put("received_at", time)
-                put("fingerprint", oldFingerprint)
-                put("package_name", packageName)
-                put("conversation_title", conversation)
-            }
-            assertTrue(db.writableDatabase.insert("archive", null, values) != -1L)
-            assertFalse(db.add(
-                sender, message, time, packageName, conversation, stableMessageId = "message-42"
-            ))
-            assertEquals(1, db.all().size)
+            assertTrue(db.add("Rina", "Hai", 100L, "com.whatsapp", "Project group"))
+            val raw = db.writableDatabase
+            raw.execSQL(
+                "INSERT INTO archive_migration_conflicts(archive_id,existing_title,candidate_conversation,reason) VALUES(1,'Old','New','test')"
+            )
+            db.clearAll()
+            assertEquals(0, queryCount(raw, "SELECT COUNT(*) FROM archive"))
+            assertEquals(0, queryCount(raw, "SELECT COUNT(*) FROM archive_migration_conflicts"))
+        }
+        context.deleteDatabase("whats_krdrx_archive.db")
+    }
+
+    @Test fun v5UpgradePreservesEveryRowIdAndFingerprint() {
+        val context = RuntimeEnvironment.getApplication()
+        context.deleteDatabase("whats_krdrx_archive.db")
+        val legacy = SQLiteDatabase.openOrCreateDatabase(context.getDatabasePath("whats_krdrx_archive.db"), null)
+        legacy.execSQL("""CREATE TABLE archive (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sender TEXT NOT NULL,
+            message TEXT NOT NULL,
+            received_at INTEGER NOT NULL,
+            fingerprint TEXT NOT NULL UNIQUE,
+            package_name TEXT NOT NULL DEFAULT '',
+            conversation_title TEXT NOT NULL DEFAULT ''
+        )""")
+        legacy.execSQL("INSERT INTO archive(id,sender,message,received_at,fingerprint,package_name,conversation_title) VALUES(2,'A','one',10,'historic-fp-a','pkg','Folder A')")
+        legacy.execSQL("INSERT INTO archive(id,sender,message,received_at,fingerprint,package_name,conversation_title) VALUES(7,'B','two',20,'historic-fp-b','pkg','Folder B')")
+        legacy.execSQL("INSERT INTO archive(id,sender,message,received_at,fingerprint,package_name,conversation_title) VALUES(12,'C','three',30,'historic-fp-c','pkg','Folder C')")
+        legacy.version = 5
+        val before = mutableListOf<Pair<Long, String>>()
+        legacy.rawQuery("SELECT id,fingerprint FROM archive ORDER BY id", null).use { c -> while (c.moveToNext()) before += c.getLong(0) to c.getString(1) }
+        val beforeCount = queryCount(legacy, "SELECT COUNT(*) FROM archive")
+        legacy.close()
+
+        NotificationArchiveDb(context).use { db ->
+            val after = mutableListOf<Pair<Long, String>>()
+            db.readableDatabase.rawQuery("SELECT id,fingerprint FROM archive ORDER BY id", null).use { c -> while (c.moveToNext()) after += c.getLong(0) to c.getString(1) }
+            assertEquals(beforeCount, queryCount(db.readableDatabase, "SELECT COUNT(*) FROM archive"))
+            assertEquals(before, after)
         }
         context.deleteDatabase("whats_krdrx_archive.db")
     }
@@ -446,7 +449,179 @@ class NotificationArchiveTest {
             assertEquals("Old group", row.sender)
             assertEquals("Kept", row.message)
             assertEquals("Old group", row.conversationTitle)
+            assertEquals(1, queryCount(db.writableDatabase, "SELECT COUNT(*) FROM archive WHERE identity_status='ambiguous' AND dedupe_key IS NULL"))
+            assertEquals(0, queryCount(db.writableDatabase, "SELECT COUNT(*) FROM archive WHERE fingerprint!='old-row'"))
         }
         context.deleteDatabase("whats_krdrx_archive.db")
+    }
+
+    @Test fun migrationPreservesIdsAndFingerprintsAcrossAllHistoricalSchemas() {
+        val context = RuntimeEnvironment.getApplication()
+        for (version in 1..5) {
+            context.deleteDatabase("whats_krdrx_archive.db")
+            val legacy = SQLiteDatabase.openOrCreateDatabase(context.getDatabasePath("whats_krdrx_archive.db"), null)
+            val conv = version == 3 || version == 4
+            val title = version == 5
+            val hasPackage = version >= 2
+            val extra = buildString {
+                if (hasPackage) append(", package_name TEXT NOT NULL DEFAULT ''")
+                if (conv) append(", conversation TEXT NOT NULL DEFAULT ''")
+                if (title) append(", conversation_title TEXT NOT NULL DEFAULT ''")
+            }
+            legacy.execSQL("CREATE TABLE archive (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, message TEXT NOT NULL, received_at INTEGER NOT NULL, fingerprint TEXT NOT NULL UNIQUE$extra)")
+            val insertColumns = buildList {
+                add("sender"); add("message"); add("received_at"); add("fingerprint")
+                if (hasPackage) add("package_name")
+                if (conv) add("conversation")
+                if (title) add("conversation_title")
+            }
+            val values = buildList {
+                add("'Author'"); add("'Original body'"); add("123"); add("'historic-fp-$version'")
+                if (hasPackage) add("'com.whatsapp'")
+                if (conv) add("'Canonical group'")
+                if (title) add("'Legacy folder'")
+            }
+            legacy.execSQL("INSERT INTO archive(${insertColumns.joinToString(",")}) VALUES(${values.joinToString(",")})")
+            legacy.version = version
+            legacy.close()
+            NotificationArchiveDb(context).use { db ->
+                val raw = db.readableDatabase
+                assertEquals("version=$version id", 1L, raw.rawQuery("SELECT id FROM archive", null).use { it.moveToFirst(); it.getLong(0) })
+                assertEquals("version=$version fingerprint", "historic-fp-$version", raw.rawQuery("SELECT fingerprint FROM archive", null).use { it.moveToFirst(); it.getString(0) })
+                assertEquals("version=$version payload row", 1, queryCount(raw, "SELECT COUNT(*) FROM archive"))
+                assertEquals("version=$version identity", 1, queryCount(raw, "SELECT COUNT(*) FROM archive WHERE identity_payload!='' AND dedupe_key IS NULL"))
+                if ((version == 3 || version == 4) && conv) {
+                    assertEquals("Canonical group", db.all().single().conversationTitle)
+                    assertEquals(0, queryCount(raw, "SELECT COUNT(*) FROM archive WHERE identity_status='ambiguous'"))
+                } else if (version == 5) {
+                    assertEquals("Legacy folder", db.all().single().conversationTitle)
+                    assertEquals(1, queryCount(raw, "SELECT COUNT(*) FROM archive WHERE identity_status='ambiguous'"))
+                } else {
+                    assertEquals("Author", db.all().single().conversationTitle)
+                    assertEquals(1, queryCount(raw, "SELECT COUNT(*) FROM archive WHERE identity_status='legacy_unverified'"))
+                }
+            }
+        }
+        context.deleteDatabase("whats_krdrx_archive.db")
+    }
+
+    @Test fun v5WithConversationRepairsCopiedSenderTitleAndPreservesPreviousValue() {
+        val context = RuntimeEnvironment.getApplication()
+        context.deleteDatabase("whats_krdrx_archive.db")
+        val legacy = SQLiteDatabase.openOrCreateDatabase(context.getDatabasePath("whats_krdrx_archive.db"), null)
+        legacy.execSQL("CREATE TABLE archive (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, message TEXT NOT NULL, received_at INTEGER NOT NULL, fingerprint TEXT NOT NULL UNIQUE, package_name TEXT NOT NULL DEFAULT '', conversation TEXT NOT NULL DEFAULT '', conversation_title TEXT NOT NULL DEFAULT '')")
+        legacy.execSQL("INSERT INTO archive(sender,message,received_at,fingerprint,package_name,conversation,conversation_title) VALUES('Rina','Kept',123,'old-fp','com.whatsapp','Project group','Rina')")
+        legacy.version = 5
+        legacy.close()
+        NotificationArchiveDb(context).use { db ->
+            val raw = db.readableDatabase
+            assertEquals("Project group", db.all().single().conversationTitle)
+            assertEquals("Rina", raw.rawQuery("SELECT conversation_title_previous FROM archive WHERE id=1", null).use { it.moveToFirst(); it.getString(0) })
+            assertEquals("old-fp", raw.rawQuery("SELECT fingerprint FROM archive WHERE id=1", null).use { it.moveToFirst(); it.getString(0) })
+            assertEquals(1, queryCount(raw, "SELECT COUNT(*) FROM archive WHERE identity_status='legacy_unverified' AND dedupe_key IS NULL"))
+        }
+        context.deleteDatabase("whats_krdrx_archive.db")
+    }
+
+    @Test fun v5WithConversationAndBlankTitleFillsFromConversationWithoutDisplacedValue() {
+        val context = RuntimeEnvironment.getApplication()
+        context.deleteDatabase("whats_krdrx_archive.db")
+        val legacy = SQLiteDatabase.openOrCreateDatabase(context.getDatabasePath("whats_krdrx_archive.db"), null)
+        legacy.execSQL("CREATE TABLE archive (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, message TEXT NOT NULL, received_at INTEGER NOT NULL, fingerprint TEXT NOT NULL UNIQUE, package_name TEXT NOT NULL DEFAULT '', conversation TEXT NOT NULL DEFAULT '', conversation_title TEXT NOT NULL DEFAULT '')")
+        legacy.execSQL("INSERT INTO archive(id,sender,message,received_at,fingerprint,package_name,conversation,conversation_title) VALUES(7,'Rina','Kept',123,'old-blank-fp','com.whatsapp','Project group','')")
+        legacy.version = 5
+        legacy.close()
+        NotificationArchiveDb(context).use { db ->
+            val raw = db.readableDatabase
+            assertEquals("Project group", db.all().single().conversationTitle)
+            assertEquals(7L, raw.rawQuery("SELECT id FROM archive", null).use { it.moveToFirst(); it.getLong(0) })
+            assertEquals("old-blank-fp", raw.rawQuery("SELECT fingerprint FROM archive", null).use { it.moveToFirst(); it.getString(0) })
+            assertEquals(1, queryCount(raw, "SELECT COUNT(*) FROM archive WHERE conversation_title_previous IS NULL AND identity_status='legacy_unverified' AND dedupe_key IS NULL"))
+        }
+        context.deleteDatabase("whats_krdrx_archive.db")
+    }
+
+    @Test fun v5ConflictingNonblankTitleIsPreservedAndAuditedAsAmbiguous() {
+        val context = RuntimeEnvironment.getApplication()
+        context.deleteDatabase("whats_krdrx_archive.db")
+        val legacy = SQLiteDatabase.openOrCreateDatabase(context.getDatabasePath("whats_krdrx_archive.db"), null)
+        legacy.execSQL("CREATE TABLE archive (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, message TEXT NOT NULL, received_at INTEGER NOT NULL, fingerprint TEXT NOT NULL UNIQUE, package_name TEXT NOT NULL DEFAULT '', conversation TEXT NOT NULL DEFAULT '', conversation_title TEXT NOT NULL DEFAULT '')")
+        legacy.execSQL("INSERT INTO archive(id,sender,message,received_at,fingerprint,package_name,conversation,conversation_title) VALUES(9,'Rina','Kept',123,'conflict-fp','com.whatsapp','Project group','User folder')")
+        legacy.version = 5
+        legacy.close()
+
+        NotificationArchiveDb(context).use { db ->
+            val raw = db.readableDatabase
+            assertEquals(1, queryCount(raw, "SELECT COUNT(*) FROM archive WHERE id=9 AND conversation='Project group' AND conversation_title='User folder' AND fingerprint='conflict-fp' AND identity_status='ambiguous'"))
+            assertEquals(1, queryCount(raw, "SELECT COUNT(*) FROM archive_migration_conflicts WHERE archive_id=9 AND existing_title='User folder' AND candidate_conversation='Project group' AND reason='v5 title conflicts with conversation and is not the validated sender-copy pattern'"))
+            assertEquals(1, queryCount(raw, "SELECT COUNT(*) FROM archive"))
+        }
+        context.deleteDatabase("whats_krdrx_archive.db")
+    }
+
+    @Test fun collidingUntrustedKeysAreNeutralizedWithoutDeletingRows() {
+        val context = RuntimeEnvironment.getApplication()
+        context.deleteDatabase("whats_krdrx_archive.db")
+        val legacy = SQLiteDatabase.openOrCreateDatabase(context.getDatabasePath("whats_krdrx_archive.db"), null)
+        legacy.execSQL("CREATE TABLE archive (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, message TEXT NOT NULL, received_at INTEGER NOT NULL, fingerprint TEXT NOT NULL UNIQUE, package_name TEXT NOT NULL DEFAULT '', conversation_title TEXT NOT NULL DEFAULT '', dedupe_key TEXT)")
+        legacy.execSQL("INSERT INTO archive(sender,message,received_at,fingerprint,package_name,conversation_title,dedupe_key) VALUES('A','one',1,'fp-a','pkg','Group','untrusted')")
+        legacy.execSQL("INSERT INTO archive(sender,message,received_at,fingerprint,package_name,conversation_title,dedupe_key) VALUES('A','two',2,'fp-b','pkg','Group','untrusted')")
+        legacy.version = 5
+        legacy.close()
+        NotificationArchiveDb(context).use { db ->
+            val raw = db.readableDatabase
+            assertEquals(2, queryCount(raw, "SELECT COUNT(*) FROM archive"))
+            assertEquals(setOf(1L, 2L), raw.rawQuery("SELECT id FROM archive ORDER BY id", null).use { c -> buildSet { while (c.moveToNext()) add(c.getLong(0)) } })
+            assertEquals(2, queryCount(raw, "SELECT COUNT(*) FROM archive WHERE dedupe_key IS NULL AND identity_status='ambiguous'"))
+            assertEquals(0, queryCount(raw, "SELECT COUNT(*) FROM archive WHERE fingerprint NOT IN ('fp-a','fp-b')"))
+        }
+        context.deleteDatabase("whats_krdrx_archive.db")
+    }
+
+    @Test fun migrationFailureAfterAlterAndBackfillStartsRollsBackEntireUpgrade() {
+        val context = RuntimeEnvironment.getApplication()
+        context.deleteDatabase("whats_krdrx_archive.db")
+        val legacy = SQLiteDatabase.openOrCreateDatabase(context.getDatabasePath("whats_krdrx_archive.db"), null)
+        legacy.execSQL("""CREATE TABLE archive (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sender TEXT NOT NULL,
+            message TEXT NOT NULL,
+            received_at INTEGER NOT NULL,
+            fingerprint TEXT NOT NULL UNIQUE,
+            package_name TEXT NOT NULL DEFAULT '',
+            conversation_title TEXT NOT NULL DEFAULT ''
+        )""")
+        legacy.execSQL("INSERT INTO archive(id,sender,message,received_at,fingerprint,package_name,conversation_title) VALUES(17,'Original sender','Original body',321,'rollback-fp','pkg','')")
+        legacy.execSQL("CREATE TRIGGER fail_archive_migration BEFORE UPDATE ON archive BEGIN SELECT RAISE(ABORT,'forced migration failure'); END")
+        legacy.version = 5
+        legacy.close()
+
+        val helper = NotificationArchiveDb(context)
+        var failed = false
+        try {
+            helper.writableDatabase.close()
+        } catch (_: RuntimeException) {
+            failed = true
+        } finally {
+            helper.close()
+        }
+        assertTrue("trigger must abort migration after its ALTER/backfill work begins", failed)
+
+        val check = SQLiteDatabase.openDatabase(context.getDatabasePath("whats_krdrx_archive.db").path, null, SQLiteDatabase.OPEN_READWRITE)
+        try {
+            assertEquals(5, check.version)
+            val columns = check.rawQuery("PRAGMA table_info(archive)", null).use { c ->
+                val name = c.getColumnIndexOrThrow("name")
+                buildSet { while (c.moveToNext()) add(c.getString(name)) }
+            }
+            assertEquals(setOf("id", "sender", "message", "received_at", "fingerprint", "package_name", "conversation_title"), columns)
+            assertEquals(1, queryCount(check, "SELECT COUNT(*) FROM archive"))
+            assertEquals(1, queryCount(check, "SELECT COUNT(*) FROM archive WHERE id=17 AND sender='Original sender' AND message='Original body' AND received_at=321 AND fingerprint='rollback-fp' AND package_name='pkg' AND conversation_title=''"))
+            assertEquals(1, queryCount(check, "SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name='fail_archive_migration'"))
+            assertEquals(0, queryCount(check, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='archive_migration_conflicts'"))
+        } finally {
+            check.close()
+            context.deleteDatabase("whats_krdrx_archive.db")
+        }
     }
 }
