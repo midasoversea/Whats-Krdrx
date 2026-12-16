@@ -149,7 +149,8 @@ data class ArchivedNotification(
     val sender: String,
     val message: String,
     val receivedAt: Long,
-    val conversationTitle: String = sender
+    val conversationTitle: String = sender,
+    val sourceEventKey: String? = null
 )
 
 /** Stable grouping key for notification titles that include changing unread counts. */
@@ -253,19 +254,23 @@ class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats
     fun all(): List<ArchivedNotification> {
         val rows = mutableListOf<ArchivedNotification>()
         readableDatabase.rawQuery(
-            "SELECT id,sender,message,received_at,COALESCE(NULLIF(conversation_title,''),sender) FROM archive ORDER BY received_at DESC LIMIT 500", null
+            "SELECT id,sender,message,received_at,COALESCE(NULLIF(conversation_title,''),sender),source_event_key FROM archive ORDER BY received_at DESC LIMIT 500", null
         ).use { cursor ->
             while (cursor.moveToNext()) rows += ArchivedNotification(
-                cursor.getLong(0), cursor.getString(1), cursor.getString(2), cursor.getLong(3), cursor.getString(4)
+                cursor.getLong(0), cursor.getString(1), cursor.getString(2), cursor.getLong(3),
+                cursor.getString(4), cursor.getString(5)
             )
         }
         // Keep legacy noise out of the UI without deleting any stored archive rows.
         return rows.filterNot { row ->
             isMessageCountSummary(row.message) || isNonChatProcessNotification(row.conversationTitle)
         }.distinctBy { row ->
-            // Hide exact legacy callback duplicates without deleting historical database rows.
-            listOf(normalizeConversationTitle(row.conversationTitle), row.sender, row.receivedAt.toString(), row.message)
-                .joinToString("\u0000")
+            // Stable source IDs distinguish legitimate identical messages. Legacy rows without
+            // an event key retain conservative exact-content deduplication in the UI.
+            row.sourceEventKey ?: listOf(
+                normalizeConversationTitle(row.conversationTitle), row.sender,
+                row.receivedAt.toString(), row.message
+            ).joinToString("\u0000")
         }
     }
 
