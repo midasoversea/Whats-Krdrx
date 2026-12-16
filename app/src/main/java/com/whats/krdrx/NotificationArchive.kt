@@ -216,14 +216,16 @@ class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats
             .joinToString("") { "%02x".format(it) }
         // Scope replay detection to one Android notification. Prefer a stable WhatsApp
         // message ID; otherwise include author, timestamp and body to retain new messages.
-        val sourceEventKey = notificationKey?.takeIf(String::isNotBlank)?.let { key ->
-            val eventIdentity = if (!stableMessageId.isNullOrBlank()) {
-                listOf(packageName, key, "message_id", stableMessageId.trim())
-            } else {
-                listOf(packageName, key, "message", safeConversation, safeSender, time.toString(), safeMessage)
-            }
+        val eventIdentity = when {
+            !stableMessageId.isNullOrBlank() ->
+                listOf(packageName, safeConversation, "message_id", stableMessageId.trim())
+            !notificationKey.isNullOrBlank() ->
+                listOf(packageName, notificationKey, "message", safeConversation, safeSender, time.toString(), safeMessage)
+            else -> null
+        }
+        val sourceEventKey = eventIdentity?.let { identity ->
             MessageDigest.getInstance("SHA-256")
-                .digest(eventIdentity.joinToString("\u0000").toByteArray(Charsets.UTF_8))
+                .digest(identity.joinToString("\u0000").toByteArray(Charsets.UTF_8))
                 .joinToString("") { "%02x".format(it) }
         }
         val values = android.content.ContentValues().apply {
