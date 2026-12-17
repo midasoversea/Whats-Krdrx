@@ -779,4 +779,34 @@ class NotificationArchiveTest {
             context.deleteDatabase("whats_krdrx_archive.db")
         }
     }
+    @Test fun archiveTrashRestorePermanentDeleteAndExpiry() {
+        val context = RuntimeEnvironment.getApplication()
+        context.deleteDatabase("whats_krdrx_archive.db")
+        NotificationArchiveDb(context).use { db ->
+            assertTrue(db.add("Ayu", "Pesan satu", 100L, "com.whatsapp", "Grup A"))
+            assertTrue(db.add("Budi", "Pesan dua", 200L, "com.whatsapp", "Grup A"))
+            val ids = db.all().map { it.id }
+            assertEquals(2, ids.size)
+
+            assertEquals(2, db.moveToTrash(ids))
+            assertTrue(db.all().isEmpty())
+            assertEquals(2, db.trash().size)
+
+            assertEquals(1, db.restoreFromTrash(listOf(ids.first())))
+            assertEquals(1, db.all().size)
+            assertEquals(1, db.trash().size)
+
+            assertEquals(1, db.deleteForever(listOf(ids.last())))
+            assertTrue(db.trash().isEmpty())
+
+            val activeId = db.all().single().id
+            assertEquals(1, db.moveToTrash(listOf(activeId)))
+            val eightDaysLater = System.currentTimeMillis() + 8L * 24 * 60 * 60 * 1000
+            assertEquals(1, db.purgeExpiredTrash(eightDaysLater))
+            assertTrue(db.all().isEmpty())
+            assertTrue(db.trash().isEmpty())
+        }
+        context.deleteDatabase("whats_krdrx_archive.db")
+    }
+
 }
