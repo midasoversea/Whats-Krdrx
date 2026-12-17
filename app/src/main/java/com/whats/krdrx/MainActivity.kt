@@ -846,6 +846,9 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
     var confirmClear by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     var selectedConversation by rememberSaveable { mutableStateOf<String?>(null) }
+    val selectedIds = remember { mutableStateListOf<Long>() }
+    var showingTrash by rememberSaveable { mutableStateOf(false) }
+    val trashRows = remember { mutableStateListOf<ArchivedNotification>() }
     val expandedConversations = remember { mutableStateListOf<String>() }
     val expandedSenders = remember { mutableStateListOf<String>() }
     val scope = rememberCoroutineScope()
@@ -857,11 +860,13 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
             try {
                 access = isNotificationAccessEnabled(context)
                 val latest = withContext(Dispatchers.IO) {
-                    runCatching { NotificationArchiveDb(context).use { it.all() } }
+                    runCatching { NotificationArchiveDb(context).use { db -> Pair(db.all(), db.trash()) } }
                 }
                 latest.onSuccess {
                     rows.clear()
-                    rows.addAll(it)
+                    rows.addAll(it.first)
+                    trashRows.clear()
+                    trashRows.addAll(it.second)
                 }
                 latest.onFailure { error ->
                     Log.e("WhatsKrdrxArchive", "Refresh arsip gagal membaca database", error)
@@ -960,6 +965,9 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
                     }
                 }
             }
+            IconButton(onClick = { showingTrash = !showingTrash; selectedIds.clear(); refresh() }) {
+                Icon(if (showingTrash) Icons.Default.Archive else Icons.Default.Delete, "Tempat sampah", tint = Color.White)
+            }
             IconButton(onClick = { refresh() }, enabled = !refreshing) {
                 if (refreshing) CircularProgressIndicator(
                     modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = Color.White
@@ -983,6 +991,22 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
             Spacer(Modifier.height(12.dp))
         }
 
+        if (!showingTrash && selectedIds.isNotEmpty()) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("${selectedIds.size} dipilih", modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                TextButton(onClick = {
+                    selectedIds.clear()
+                    selectedIds.addAll((if (selectedConversation != null) selectedConversationMessages else visibleRows).map { it.id })
+                }) { Text("Pilih semua") }
+                TextButton(onClick = {
+                    NotificationArchiveDb(context).use { it.moveToTrash(selectedIds.toList()) }
+                    selectedIds.clear()
+                    refresh()
+                }) { Text("Pindahkan") }
+                TextButton(onClick = { selectedIds.clear() }) { Text("Batal") }
+            }
+            Spacer(Modifier.height(6.dp))
+        }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
@@ -1003,7 +1027,22 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
                         }
                     }
                 }
-                if (visibleRows.isEmpty()) {
+                if (showingTrash) {
+                    if (trashRows.isEmpty()) item { InfoCard("Tempat sampah kosong", "Pesan yang dihapus tersimpan selama 7 hari.") }
+                    items(trashRows, key = { "trash-${it.id}" }) { row ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.weight(1f)) { ArchivedMessageCard(row) }
+                            Column {
+                                IconButton(onClick = { NotificationArchiveDb(context).use { it.restoreFromTrash(listOf(row.id)) }; refresh() }) {
+                                    Icon(Icons.Default.Restore, "Pulihkan")
+                                }
+                                IconButton(onClick = { NotificationArchiveDb(context).use { it.deleteForever(listOf(row.id)) }; refresh() }) {
+                                    Icon(Icons.Default.DeleteForever, "Hapus permanen")
+                                }
+                            }
+                        }
+                    }
+                } else if (visibleRows.isEmpty()) {
                     item {
                         InfoCard(
                             if (rows.isEmpty()) "Belum ada catatan" else "Tidak ada arsip yang ditampilkan",
@@ -1047,7 +1086,12 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
                         }
                         else -> {
                             items(selectedConversationMessages, key = { it.id }) { row ->
-                                ArchivedMessageCard(row)
+                                ArchivedMessageCard(
+                                    row,
+                                    selected = row.id in selectedIds,
+                                    onClick = { if (selectedIds.isNotEmpty()) { if (row.id in selectedIds) selectedIds.remove(row.id) else selectedIds.add(row.id) } },
+                                    onLongClick = { if (row.id !in selectedIds) selectedIds.add(row.id) }
+                                )
                             }
                         }
                     }
@@ -1097,7 +1141,14 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
                                     Spacer(Modifier.height(10.dp))
                                     HorizontalDivider()
                                     Spacer(Modifier.height(8.dp))
-                                    expandedMessages.forEach { message -> ArchivedMessageCard(message) }
+                                    expandedMessages.forEach { message ->
+                                        ArchivedMessageCard(
+                                            message,
+                                            selected = message.id in selectedIds,
+                                            onClick = { if (selectedIds.isNotEmpty()) { if (message.id in selectedIds) selectedIds.remove(message.id) else selectedIds.add(message.id) } },
+                                            onLongClick = { if (message.id !in selectedIds) selectedIds.add(message.id) }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1116,6 +1167,8 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
                 TextButton(onClick = {
                     NotificationArchiveDb(context).use { it.clearAll() }
                     rows.clear()
+                    selectedIds.clear()
+                    refresh()
                     expandedConversations.clear()
                     expandedSenders.clear()
                     selectedConversation = null
@@ -1128,18 +1181,25 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
 }
 
 @Composable
-private fun ArchivedMessageCard(row: ArchivedNotification) {
+private fun ArchivedMessageCard(
+    row: ArchivedNotification,
+    selected: Boolean = false,
+    onClick: () -> Unit = {},
+    onLongClick: () -> Unit = {}
+) {
     val context = LocalContext.current
     var menuOpen by remember { mutableStateOf(false) }
     Box {
         Card(
             modifier = Modifier.fillMaxWidth().combinedClickable(
-                onClick = {},
-                onLongClick = { menuOpen = true }
+                onClick = onClick,
+                onLongClick = { if (onLongClick !== {}) onLongClick() else menuOpen = true }
             ),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
         ) {
-            Column(Modifier.fillMaxWidth().padding(12.dp)) {
+            Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (selected) Icon(Icons.Default.CheckCircle, "Dipilih", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(end = 8.dp))
+                Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(row.sender, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                     Text(
@@ -1154,6 +1214,7 @@ private fun ArchivedMessageCard(row: ArchivedNotification) {
                     "Sumber: notifikasi Android", fontSize = 10.sp,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
                 )
+                }
             }
         }
         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
