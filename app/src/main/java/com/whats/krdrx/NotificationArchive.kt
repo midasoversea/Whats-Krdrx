@@ -163,7 +163,7 @@ internal fun normalizeConversationTitle(value: String): String =
 
 private fun normalizeText(value: String): String = value.replace(Regex("\\s+"), " ").trim()
 
-class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats_krdrx_archive.db", null, 7) {
+class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats_krdrx_archive.db", null, 8) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE archive (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -177,7 +177,8 @@ class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats
             dedupe_key TEXT,
             source_event_key TEXT,
             conversation_title_previous TEXT,
-            identity_status TEXT NOT NULL DEFAULT 'legacy_unverified'
+            identity_status TEXT NOT NULL DEFAULT 'legacy_unverified',
+            deleted_at INTEGER
         )""")
         db.execSQL("""CREATE TABLE archive_migration_conflicts (
             archive_id INTEGER PRIMARY KEY,
@@ -192,6 +193,8 @@ class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         migrateToV6(db, oldVersion)
+        if (oldVersion < 8 && "deleted_at" !in archiveColumns(db)) db.execSQL("ALTER TABLE archive ADD COLUMN deleted_at INTEGER")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_archive_deleted_at ON archive(deleted_at)")
     }
 
     /** Stores an individual author and a separate, stable conversation label. */
@@ -254,7 +257,7 @@ class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats
     fun all(): List<ArchivedNotification> {
         val rows = mutableListOf<ArchivedNotification>()
         readableDatabase.rawQuery(
-            "SELECT id,sender,message,received_at,COALESCE(NULLIF(conversation_title,''),sender),source_event_key FROM archive ORDER BY received_at DESC LIMIT 500", null
+            "SELECT id,sender,message,received_at,COALESCE(NULLIF(conversation_title,''),sender),source_event_key FROM archive WHERE deleted_at IS NULL ORDER BY received_at DESC LIMIT 500", null
         ).use { cursor ->
             while (cursor.moveToNext()) rows += ArchivedNotification(
                 cursor.getLong(0), cursor.getString(1), cursor.getString(2), cursor.getLong(3),
