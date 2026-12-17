@@ -69,6 +69,10 @@ import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.TimeUnit
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
 
 import java.text.Normalizer
 
@@ -89,6 +93,12 @@ private val DarkGreen = Color(0xFF075E54)
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val cleanupRequest = PeriodicWorkRequestBuilder<ArchiveTrashCleanupWorker>(24, TimeUnit.HOURS).build()
+        WorkManager.getInstance(this).enqueueUniquePeriodicWork(
+            "archive_trash_cleanup",
+            ExistingPeriodicWorkPolicy.KEEP,
+            cleanupRequest
+        )
         val prefs = getSharedPreferences("whats_krdrx_prefs", Context.MODE_PRIVATE)
         setContent {
             var darkMode by remember { mutableStateOf(prefs.getBoolean("dark_mode", true)) }
