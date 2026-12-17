@@ -335,15 +335,8 @@ class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats
     }
 
     fun clearAll() {
-        val db = writableDatabase
-        db.beginTransaction()
-        try {
-            db.delete("archive", null, null)
-            db.delete("archive_migration_conflicts", null, null)
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
-        }
+        val values = android.content.ContentValues().apply { put("deleted_at", System.currentTimeMillis()) }
+        writableDatabase.update("archive", values, "deleted_at IS NULL", null)
     }
 }
 
