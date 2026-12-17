@@ -881,11 +881,13 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
 
     LaunchedEffect(Unit) { refresh() }
     LaunchedEffect(viewMode) {
+        selectedIds.clear()
         selectedConversation = null
         expandedConversations.clear()
         expandedSenders.clear()
     }
     BackHandler(enabled = viewMode == "folder" && selectedConversation != null) {
+        selectedIds.clear()
         selectedConversation = null
     }
 
@@ -952,7 +954,7 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                 if (viewMode == "folder" && selectedConversation != null) {
-                    IconButton(onClick = { selectedConversation = null }) {
+                    IconButton(onClick = { selectedIds.clear(); selectedConversation = null }) {
                         Icon(Icons.Default.ArrowBack, contentDescription = "Kembali", tint = Color.White)
                     }
                 }
