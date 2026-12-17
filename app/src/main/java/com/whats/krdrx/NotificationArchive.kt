@@ -287,6 +287,53 @@ class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats
         return visibleRows.filter { it.id in visibleIds }
     }
 
+    fun moveToTrash(ids: Collection<Long>): Int {
+        if (ids.isEmpty()) return 0
+        val marks = ids.joinToString(",") { "?" }
+        val values = android.content.ContentValues().apply { put("deleted_at", System.currentTimeMillis()) }
+        return writableDatabase.update("archive", values, "id IN ($marks) AND deleted_at IS NULL", ids.map { it.toString() }.toTypedArray())
+    }
+
+    fun moveConversationToTrash(title: String): Int {
+        val values = android.content.ContentValues().apply { put("deleted_at", System.currentTimeMillis()) }
+        return writableDatabase.update("archive", values, "conversation_title=? AND deleted_at IS NULL", arrayOf(title))
+    }
+
+    fun restoreFromTrash(ids: Collection<Long>): Int {
+        if (ids.isEmpty()) return 0
+        val marks = ids.joinToString(",") { "?" }
+        val values = android.content.ContentValues().apply { putNull("deleted_at") }
+        return writableDatabase.update("archive", values, "id IN ($marks) AND deleted_at IS NOT NULL", ids.map { it.toString() }.toTypedArray())
+    }
+
+    fun trash(): List<ArchivedNotification> {
+        purgeExpiredTrash()
+        val rows = mutableListOf<ArchivedNotification>()
+        readableDatabase.rawQuery("SELECT id,sender,message,received_at,COALESCE(NULLIF(conversation_title,''),sender),source_event_key FROM archive WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC", null).use { c ->
+            while (c.moveToNext()) rows += ArchivedNotification(c.getLong(0), c.getString(1), c.getString(2), c.getLong(3), c.getString(4), c.getString(5))
+        }
+        return rows
+    }
+
+    fun purgeExpiredTrash(now: Long = System.currentTimeMillis()): Int {
+        val cutoff = now - 7L * 24 * 60 * 60 * 1000
+        val expired = mutableListOf<Long>()
+        writableDatabase.rawQuery("SELECT id FROM archive WHERE deleted_at IS NOT NULL AND deleted_at<=?", arrayOf(cutoff.toString())).use { c -> while (c.moveToNext()) expired += c.getLong(0) }
+        if (expired.isEmpty()) return 0
+        val marks = expired.joinToString(",") { "?" }
+        val args = expired.map { it.toString() }.toTypedArray()
+        writableDatabase.delete("archive_migration_conflicts", "archive_id IN ($marks)", args)
+        return writableDatabase.delete("archive", "id IN ($marks)", args)
+    }
+
+    fun deleteForever(ids: Collection<Long>): Int {
+        if (ids.isEmpty()) return 0
+        val marks = ids.joinToString(",") { "?" }
+        val args = ids.map { it.toString() }.toTypedArray()
+        writableDatabase.delete("archive_migration_conflicts", "archive_id IN ($marks)", args)
+        return writableDatabase.delete("archive", "id IN ($marks) AND deleted_at IS NOT NULL", args)
+    }
+
     fun clearAll() {
         val db = writableDatabase
         db.beginTransaction()
