@@ -1185,7 +1185,7 @@ private fun ArchivedMessageCard(
     row: ArchivedNotification,
     selected: Boolean = false,
     onClick: () -> Unit = {},
-    onLongClick: () -> Unit = {}
+    onLongClick: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     var menuOpen by remember { mutableStateOf(false) }
@@ -1193,7 +1193,7 @@ private fun ArchivedMessageCard(
         Card(
             modifier = Modifier.fillMaxWidth().combinedClickable(
                 onClick = onClick,
-                onLongClick = { if (onLongClick !== {}) onLongClick() else menuOpen = true }
+                onLongClick = { if (onLongClick != null) onLongClick.invoke() else menuOpen = true }
             ),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
         ) {
