@@ -255,6 +255,7 @@ class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats
     }
 
     fun all(): List<ArchivedNotification> {
+        purgeExpiredTrash()
         val rows = mutableListOf<ArchivedNotification>()
         readableDatabase.rawQuery(
             "SELECT id,sender,message,received_at,COALESCE(NULLIF(conversation_title,''),sender),source_event_key FROM archive WHERE deleted_at IS NULL ORDER BY received_at DESC LIMIT 500", null
