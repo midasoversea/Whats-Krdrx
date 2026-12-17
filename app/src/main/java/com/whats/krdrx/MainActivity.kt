@@ -1095,7 +1095,8 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
                                     selected = row.id in selectedIds,
                                     selectionMode = selectedIds.isNotEmpty(),
                                     onClick = { if (selectedIds.isNotEmpty()) { if (row.id in selectedIds) selectedIds.remove(row.id) else selectedIds.add(row.id) } },
-                                    onLongClick = { if (row.id !in selectedIds) selectedIds.add(row.id) }
+                                    onLongClick = { if (row.id !in selectedIds) selectedIds.add(row.id) },
+                                    onDelete = { refresh() }
                                 )
                             }
                         }
@@ -1156,7 +1157,8 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
                                             selected = message.id in selectedIds,
                                             selectionMode = selectedIds.isNotEmpty(),
                                             onClick = { if (selectedIds.isNotEmpty()) { if (message.id in selectedIds) selectedIds.remove(message.id) else selectedIds.add(message.id) } },
-                                            onLongClick = { if (message.id !in selectedIds) selectedIds.add(message.id) }
+                                            onLongClick = { if (message.id !in selectedIds) selectedIds.add(message.id) },
+                                            onDelete = { refresh() }
                                         )
                                     }
                                 }
@@ -1196,7 +1198,8 @@ private fun ArchivedMessageCard(
     selected: Boolean = false,
     selectionMode: Boolean = false,
     onClick: () -> Unit = {},
-    onLongClick: (() -> Unit)? = null
+    onLongClick: (() -> Unit)? = null,
+    onDelete: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var menuOpen by remember { mutableStateOf(false) }
@@ -1235,6 +1238,7 @@ private fun ArchivedMessageCard(
                 onClick = {
                     menuOpen = false
                     NotificationArchiveDb(context).use { it.moveToTrash(listOf(row.id)) }
+                    onDelete()
                     Toast.makeText(context, "Pesan dipindahkan ke tempat sampah", Toast.LENGTH_SHORT).show()
                 }
             )
