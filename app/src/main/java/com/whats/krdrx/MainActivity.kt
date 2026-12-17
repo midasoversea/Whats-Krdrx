@@ -1093,6 +1093,7 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
                                 ArchivedMessageCard(
                                     row,
                                     selected = row.id in selectedIds,
+                                    selectionMode = selectedIds.isNotEmpty(),
                                     onClick = { if (selectedIds.isNotEmpty()) { if (row.id in selectedIds) selectedIds.remove(row.id) else selectedIds.add(row.id) } },
                                     onLongClick = { if (row.id !in selectedIds) selectedIds.add(row.id) }
                                 )
@@ -1153,6 +1154,7 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
                                         ArchivedMessageCard(
                                             message,
                                             selected = message.id in selectedIds,
+                                            selectionMode = selectedIds.isNotEmpty(),
                                             onClick = { if (selectedIds.isNotEmpty()) { if (message.id in selectedIds) selectedIds.remove(message.id) else selectedIds.add(message.id) } },
                                             onLongClick = { if (message.id !in selectedIds) selectedIds.add(message.id) }
                                         )
@@ -1192,6 +1194,7 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
 private fun ArchivedMessageCard(
     row: ArchivedNotification,
     selected: Boolean = false,
+    selectionMode: Boolean = false,
     onClick: () -> Unit = {},
     onLongClick: (() -> Unit)? = null
 ) {
@@ -1206,7 +1209,7 @@ private fun ArchivedMessageCard(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
         ) {
             Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (selected) Icon(Icons.Default.CheckCircle, "Dipilih", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(end = 8.dp))
+                if (selectionMode) Checkbox(checked = selected, onCheckedChange = { onClick() })
                 Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(row.sender, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
