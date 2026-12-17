@@ -501,7 +501,7 @@ class NotificationArchiveTest {
         context.deleteDatabase("whats_krdrx_archive.db")
     }
 
-    @Test fun clearAllDeletesArchiveAndMigrationConflicts() {
+    @Test fun clearAllMovesArchiveToTrashAndPreservesMigrationConflicts() {
         val context = RuntimeEnvironment.getApplication()
         context.deleteDatabase("whats_krdrx_archive.db")
         NotificationArchiveDb(context).use { db ->
@@ -511,8 +511,9 @@ class NotificationArchiveTest {
                 "INSERT INTO archive_migration_conflicts(archive_id,existing_title,candidate_conversation,reason) VALUES(1,'Old','New','test')"
             )
             db.clearAll()
-            assertEquals(0, queryCount(raw, "SELECT COUNT(*) FROM archive"))
-            assertEquals(0, queryCount(raw, "SELECT COUNT(*) FROM archive_migration_conflicts"))
+            assertEquals(1, queryCount(raw, "SELECT COUNT(*) FROM archive"))
+            assertEquals(1, queryCount(raw, "SELECT COUNT(*) FROM archive WHERE deleted_at IS NOT NULL"))
+            assertEquals(1, queryCount(raw, "SELECT COUNT(*) FROM archive_migration_conflicts"))
         }
         context.deleteDatabase("whats_krdrx_archive.db")
     }
