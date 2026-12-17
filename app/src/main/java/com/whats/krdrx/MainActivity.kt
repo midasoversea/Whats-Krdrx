@@ -958,7 +958,7 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
                 }
                 Column {
                     Text(
-                        if (viewMode == "folder") folderHeader else "Arsip Notifikasi",
+                        if (showingTrash) "Tempat Sampah" else if (viewMode == "folder") folderHeader else "Arsip Notifikasi",
                         fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White
                     )
                     if (viewMode == "folder" && selectedConversation != null) {
@@ -1023,8 +1023,10 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
                             },
                             modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold
                         )
-                        TextButton(enabled = rows.isNotEmpty(), onClick = { confirmClear = true }) {
-                            Text("Hapus semua")
+                        if (showingTrash) {
+                            TextButton(enabled = trashRows.isNotEmpty(), onClick = { confirmEmptyTrash = true }) { Text("Kosongkan") }
+                        } else {
+                            TextButton(enabled = rows.isNotEmpty(), onClick = { confirmClear = true }) { Text("Hapus semua") }
                         }
                     }
                 }
