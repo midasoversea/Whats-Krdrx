@@ -207,6 +207,7 @@ class NotificationArchiveDb(context: Context) : SQLiteOpenHelper(context, "whats
         notificationKey: String? = null,
         stableMessageId: String? = null
     ): Boolean {
+        purgeExpiredTrash()
         if (message.isBlank()) return false
         val safeSender = sender.take(250).ifBlank { "Pengirim tidak diketahui" }
         val safeMessage = message.take(4000)
