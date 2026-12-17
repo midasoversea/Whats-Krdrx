@@ -844,6 +844,7 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
     var access by remember { mutableStateOf(isNotificationAccessEnabled(context)) }
     val rows = remember { mutableStateListOf<ArchivedNotification>() }
     var confirmClear by remember { mutableStateOf(false) }
+    var confirmEmptyTrash by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     var selectedConversation by rememberSaveable { mutableStateOf<String?>(null) }
     val selectedIds = remember { mutableStateListOf<Long>() }
@@ -1168,6 +1169,23 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
                 }
             }
         }
+    }
+
+    if (confirmEmptyTrash) {
+        AlertDialog(
+            onDismissRequest = { confirmEmptyTrash = false },
+            title = { Text("Kosongkan tempat sampah?") },
+            text = { Text("Semua pesan di tempat sampah akan dihapus permanen dan tidak bisa dipulihkan.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    NotificationArchiveDb(context).use { it.deleteForever(trashRows.map { row -> row.id }) }
+                    trashRows.clear()
+                    confirmEmptyTrash = false
+                    refresh()
+                }) { Text("Hapus permanen") }
+            },
+            dismissButton = { TextButton(onClick = { confirmEmptyTrash = false }) { Text("Batal") } }
+        )
     }
 
     if (confirmClear) {
