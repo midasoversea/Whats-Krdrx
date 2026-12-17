@@ -1078,6 +1078,10 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
                                                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
                                             }
+                                            IconButton(onClick = {
+                                                NotificationArchiveDb(context).use { it.moveToTrash(messages.map { message -> message.id }) }
+                                                refresh()
+                                            }) { Icon(Icons.Default.Delete, "Pindahkan folder ke sampah") }
                                             Icon(Icons.Default.ChevronRight, contentDescription = "Buka folder")
                                         }
                                     }
@@ -1131,6 +1135,10 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
                                             fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
+                                    IconButton(onClick = {
+                                        NotificationArchiveDb(context).use { it.moveToTrash(messages.map { message -> message.id }) }
+                                        refresh()
+                                    }) { Icon(Icons.Default.Delete, "Pindahkan folder ke sampah") }
                                     Icon(
                                         if (conversationExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                                         contentDescription = if (conversationExpanded) "Tutup grup" else "Buka grup"
@@ -1162,7 +1170,7 @@ private fun NotificationArchiveScreen(viewMode: String, modifier: Modifier = Mod
         AlertDialog(
             onDismissRequest = { confirmClear = false },
             title = { Text("Hapus seluruh arsip?") },
-            text = { Text("Semua catatan notifikasi lokal akan dihapus dari perangkat.") },
+            text = { Text("Semua catatan dipindahkan ke tempat sampah. Penghapusan permanen berlangsung setelah 7 hari.") },
             confirmButton = {
                 TextButton(onClick = {
                     NotificationArchiveDb(context).use { it.clearAll() }
@@ -1218,6 +1226,15 @@ private fun ArchivedMessageCard(
             }
         }
         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            DropdownMenuItem(
+                text = { Text("Pindahkan ke tempat sampah") },
+                leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
+                onClick = {
+                    menuOpen = false
+                    NotificationArchiveDb(context).use { it.moveToTrash(listOf(row.id)) }
+                    Toast.makeText(context, "Pesan dipindahkan ke tempat sampah", Toast.LENGTH_SHORT).show()
+                }
+            )
             DropdownMenuItem(
                 text = { Text("Salin pesan") },
                 leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
