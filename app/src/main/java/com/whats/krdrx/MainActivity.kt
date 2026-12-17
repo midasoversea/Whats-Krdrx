@@ -1261,6 +1261,9 @@ private fun ArchivedMessageCard(
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
                 )
                 }
+                IconButton(onClick = { menuOpen = true }) {
+                    Icon(Icons.Default.MoreVert, "Opsi pesan")
+                }
             }
         }
         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
