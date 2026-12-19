@@ -39,7 +39,8 @@ async function createProject(env,id,chat,raw){
 }
 export default {
  async fetch(request,env){
-  if(request.method!=="POST") return Response.json({ok:true,service:"Telegram Android AI Developer"});
+  if(request.method==="GET"){const url=new URL(request.url);if(url.pathname==="/register"){const result=await tg(env,"setWebhook",{url:url.origin,secret_token:env.TELEGRAM_WEBHOOK_SECRET,allowed_updates:["message"]});return Response.json({ok:true,webhook_registered:result})}return Response.json({ok:true,service:"Telegram Android AI Developer",register:url.origin+"/register"})}
+  if(request.method!=="POST") return Response.json({ok:false},{status:405});
   if(request.headers.get("X-Telegram-Bot-Api-Secret-Token")!==env.TELEGRAM_WEBHOOK_SECRET) return Response.json({ok:false},{status:401});
   let u;try{u=await request.json()}catch{return Response.json({ok:false},{status:400})}
   const m=u.message;if(!m||!m.from||!m.chat||m.chat.type!=="private"||String(m.from.id)!==String(env.AUTHORIZED_TELEGRAM_USER_ID))return Response.json({ok:true,ignored:true});
