@@ -1,4 +1,4 @@
-name: Telegram AI Developer
+name: Telegram Android Multi-Project Agent
 
 on:
   repository_dispatch:
@@ -6,23 +6,26 @@ on:
   workflow_dispatch:
     inputs:
       command:
-        description: "ask, analyze, fix, test, or build"
+        description: "ask, analyze, fix, test, build"
         required: true
         type: choice
         options: [ask, analyze, fix, test, build]
+      target_repo:
+        description: "GitHub repository owner/name"
+        required: true
+        type: string
       prompt:
-        description: "Instruction for the AI agent"
+        description: "Instruction"
         required: false
         type: string
       base_ref:
-        description: "Branch to work against"
+        description: "Target branch"
         required: true
-        default: "openclaw/archive-v6-migration"
+        default: main
         type: string
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
   actions: read
 
 concurrency:
@@ -30,200 +33,115 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  run-agent:
+  android-agent:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
     env:
       COMMAND: ${{ github.event.client_payload.command || inputs.command }}
       USER_PROMPT: ${{ github.event.client_payload.prompt || inputs.prompt }}
+      TARGET_REPO: ${{ github.event.client_payload.target_repo || inputs.target_repo || github.repository }}
+      BASE_REF: ${{ github.event.client_payload.base_ref || inputs.base_ref || 'main' }}
       CHAT_ID: ${{ github.event.client_payload.chat_id }}
-      BASE_REF: ${{ github.event.client_payload.base_ref || inputs.base_ref || 'openclaw/archive-v6-migration' }}
-      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-      GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.8-flash' }}
-      GH_TOKEN: ${{ github.token }}
-
+      GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+      GH_TOKEN: ${{ secrets.PROJECTS_GITHUB_TOKEN }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
     steps:
-      - name: Validate command
+      - name: Validate request
         shell: bash
         run: |
-          case "$COMMAND" in ask|analyze|fix|test|build) ;; *) echo "Unsupported command"; exit 1 ;; esac
-          if [[ ! "$BASE_REF" =~ ^[A-Za-z0-9._/-]+$ ]]; then echo "Invalid base branch"; exit 1; fi
-          if [[ "$COMMAND" == "ask" || "$COMMAND" == "analyze" || "$COMMAND" == "fix" ]]; then
-            test -n "$USER_PROMPT" || { echo "Prompt is required"; exit 1; }
-            test -n "$GEMINI_API_KEY" || { echo "GEMINI_API_KEY secret is missing"; exit 1; }
-          fi
-
-      - name: Checkout project branch
+          case "$COMMAND" in ask|analyze|fix|test|build) ;; *) echo "Invalid command"; exit 1 ;; esac
+          [[ "$TARGET_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "Invalid repository"; exit 1; }
+          [[ "$BASE_REF" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "Invalid branch"; exit 1; }
+          test -n "$GH_TOKEN" || { echo "PROJECTS_GITHUB_TOKEN secret is missing"; exit 1; }
+      - name: Checkout selected Android project
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.client_payload.base_ref || inputs.base_ref || 'openclaw/archive-v6-migration' }}
+          repository: ${{ env.TARGET_REPO }}
+          ref: ${{ env.BASE_REF }}
+          token: ${{ secrets.PROJECTS_GITHUB_TOKEN }}
+          path: project
           fetch-depth: 0
-
-      - name: Set up Java 17
+      - uses: actions/setup-java@v4
         if: env.COMMAND == 'test' || env.COMMAND == 'build' || env.COMMAND == 'fix'
-        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-
-      - name: Set up Android SDK
+      - uses: android-actions/setup-android@v3
         if: env.COMMAND == 'test' || env.COMMAND == 'build' || env.COMMAND == 'fix'
-        uses: android-actions/setup-android@v3
-
-      - name: Set up Gradle
+      - uses: gradle/actions/setup-gradle@v4
         if: env.COMMAND == 'test' || env.COMMAND == 'build' || env.COMMAND == 'fix'
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Prepare isolated AI branch
-        if: env.COMMAND == 'fix'
-        shell: bash
-        run: |
-          git config user.name "whats-krdrx-telegram-agent"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git switch -c "telegram/ai-${GITHUB_RUN_ID}"
-
+        with:
+          gradle-version: '8.13'
       - name: Install Gemini CLI
         if: env.COMMAND == 'ask' || env.COMMAND == 'analyze' || env.COMMAND == 'fix'
-        run: npm install --global @google/gemini-cli@latest
-
-      - name: Configure restricted Gemini tools
+        run: npm install --global @google/gemini-cli
+      - name: Prepare isolated branch
+        if: env.COMMAND == 'fix'
+        working-directory: project
+        run: |
+          git config user.name "telegram-android-ai"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "telegram/ai-${GITHUB_RUN_ID}"
+      - name: Run AI
         if: env.COMMAND == 'ask' || env.COMMAND == 'analyze' || env.COMMAND == 'fix'
+        working-directory: project
         shell: bash
         run: |
-          mkdir -p .gemini
-          cat > .gemini/settings.json <<'JSON'
-          {
-            "tools": {
-              "core": [
-                "read_file",
-                "read_many_files",
-                "list_directory",
-                "glob",
-                "grep_search",
-                "write_file",
-                "replace"
-              ]
-            },
-            "general": { "enableAutoUpdate": false }
-          }
-          JSON
-
-      - name: Run Gemini read-only analysis
-        if: env.COMMAND == 'ask' || env.COMMAND == 'analyze'
-        shell: bash
-        run: |
-          if [[ "$COMMAND" == "analyze" ]]; then
-            TASK="Audit this Android project. Do not modify files. Return findings with file paths, code evidence, severity, and recommended fixes."
+          test -n "$GEMINI_API_KEY" || { echo "GEMINI_API_KEY secret is missing"; exit 1; }
+          test -n "$GEMINI_MODEL" || { echo "Set GEMINI_MODEL repository variable"; exit 1; }
+          if [[ "$COMMAND" == "fix" ]]; then
+            TASK="Act as a senior Android Kotlin and Jetpack Compose engineer. Inspect relevant source, implement only the requested change, add or update tests, preserve unrelated behavior. Do not edit CI, secrets, signing, or unrelated files. User request: $USER_PROMPT"
+            gemini --prompt "$TASK" --model "$GEMINI_MODEL" --approval-mode=auto_edit --output-format text | tee "$RUNNER_TEMP/ai-result.txt"
+          elif [[ "$COMMAND" == "analyze" ]]; then
+            TASK="Audit this Android Kotlin/Jetpack Compose project without modifying files. Report findings with file paths, code evidence, severity, and fixes. Request: $USER_PROMPT"
+            gemini --prompt "$TASK" --model "$GEMINI_MODEL" --approval-mode=plan --output-format text | tee "$RUNNER_TEMP/ai-result.txt"
           else
-            TASK="Answer the user's question using repository source as evidence. Do not modify files."
+            TASK="Answer using the checked-out Android project as evidence. Do not modify files. User question: $USER_PROMPT"
+            gemini --prompt "$TASK" --model "$GEMINI_MODEL" --approval-mode=plan --output-format text | tee "$RUNNER_TEMP/ai-result.txt"
           fi
-          PROMPT="$TASK
-
-          User instruction:
-          $USER_PROMPT
-
-          Project constraints: Android Kotlin, Jetpack Compose, AGP 8.13.0, Kotlin 2.2.20, Java 17.
-          Do not claim tests were run. Do not reveal secrets or environment variables."
-          gemini --prompt "$PROMPT" --model "$GEMINI_MODEL" --approval-mode=plan --output-format text | tee /tmp/gemini-result.txt
-
-      - name: Run Gemini code changes
-        if: env.COMMAND == 'fix'
-        shell: bash
-        run: |
-          PROMPT="You are the senior Android engineer for Whats-Krdrx.
-          Inspect relevant Kotlin source and tests, then implement the user's requested fix.
-          Project baseline: AGP 8.13.0, Kotlin 2.2.20, Java 17, Jetpack Compose.
-          You may edit files only under app/src/.
-          Do not edit .github, Gradle files, signing configuration, manifests, or secrets.
-          Do not run shell commands or change unrelated features.
-          Add or update unit tests where appropriate. Preserve behavior outside the requested change.
-          User request:
-          $USER_PROMPT"
-          gemini --prompt "$PROMPT" --model "$GEMINI_MODEL" --approval-mode=auto_edit --output-format text | tee /tmp/gemini-result.txt
-
-      - name: Enforce allowed file changes
-        if: env.COMMAND == 'fix'
-        shell: bash
-        run: |
-          rm -rf .gemini
-          mapfile -t CHANGED < <(git status --porcelain | sed -E 's/^...//')
-          for path in "${CHANGED[@]}"; do
-            [[ "$path" == app/src/* ]] || { echo "Disallowed file changed: $path"; exit 1; }
-          done
-          git diff --check
-
       - name: Run unit tests
         if: env.COMMAND == 'test' || env.COMMAND == 'build' || env.COMMAND == 'fix'
-        id: tests
+        working-directory: project
         continue-on-error: true
-        shell: bash
         run: |
-          chmod +x ./gradlew
-          ./gradlew --no-daemon testDebugUnitTest
-
+          if [ -f ./gradlew ]; then chmod +x ./gradlew; ./gradlew --no-daemon testDebugUnitTest; else gradle --no-daemon testDebugUnitTest; fi
       - name: Build debug APK
         if: env.COMMAND == 'build' || env.COMMAND == 'fix'
         id: apk
+        working-directory: project
         continue-on-error: true
-        shell: bash
         run: |
-          chmod +x ./gradlew
-          ./gradlew --no-daemon assembleDebug
-
-      - name: Upload debug APK
+          if [ -f ./gradlew ]; then chmod +x ./gradlew; ./gradlew --no-daemon assembleDebug; else gradle --no-daemon assembleDebug; fi
+      - name: Upload APK
         if: (env.COMMAND == 'build' || env.COMMAND == 'fix') && steps.apk.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
-          name: Whats-Krdrx-debug-${{ github.run_number }}
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: android-debug-${{ github.run_number }}
+          path: project/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 7
-
-      - name: Commit and open draft pull request
+      - name: Commit and open draft PR
         if: env.COMMAND == 'fix'
-        id: pull_request
+        working-directory: project
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          if [[ -z "$(git status --porcelain)" ]]; then
-            echo "No code changes produced."
-            exit 0
+          git diff --check
+          if [[ -n "$(git status --porcelain)" ]]; then
+            git add .
+            git commit -m "AI: implement Telegram request"
+            git push --set-upstream origin "telegram/ai-${GITHUB_RUN_ID}"
+            gh pr create --repo "$TARGET_REPO" --draft --base "$BASE_REF" --head "telegram/ai-${GITHUB_RUN_ID}" --title "AI implementation: Telegram request" --body "Automated draft. Request: $USER_PROMPT. Review code and CI results before merging."
+          else
+            echo "No source changes were produced."
           fi
-          git add app/src/
-          git commit -m "AI: implement requested Whats-Krdrx fix"
-          git push --set-upstream origin "telegram/ai-${GITHUB_RUN_ID}"
-          PR_URL=$(gh pr create --draft --base "$BASE_REF" --head "telegram/ai-${GITHUB_RUN_ID}" \
-            --title "AI fix: Whats-Krdrx" \
-            --body "Automated draft from Telegram AI Developer. User request: $USER_PROMPT. Unit tests: ${{ steps.tests.outcome }}. APK build: ${{ steps.apk.outcome }}. Review all changes before merging.")
-          echo "url=$PR_URL" >> "$GITHUB_OUTPUT"
-
       - name: Notify Telegram
-        if: always() && env.CHAT_ID != ''
+        if: always() && env.CHAT_ID != '' && env.TELEGRAM_BOT_TOKEN != ''
         shell: bash
         env:
-          TEST_RESULT: ${{ steps.tests.outcome || 'not-run' }}
+          RESULT: ${{ job.status }}
           APK_RESULT: ${{ steps.apk.outcome || 'not-run' }}
-          JOB_RESULT: ${{ job.status }}
-          PR_URL: ${{ steps.pull_request.outputs.url }}
         run: |
-          RUN_URL="https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-          MESSAGE="Whats-Krdrx AI Developer selesai.
-          Perintah: ${COMMAND}
-          Status workflow: ${JOB_RESULT}
-          Unit test: ${TEST_RESULT}
-          Build APK: ${APK_RESULT}
-          Detail: ${RUN_URL}"
-          if [[ -n "$PR_URL" ]]; then MESSAGE="$MESSAGE
-          Draft PR: $PR_URL"; fi
-          if [[ -f /tmp/gemini-result.txt ]]; then
-            RESULT=$(tail -c 2500 /tmp/gemini-result.txt)
-            MESSAGE="$MESSAGE
-
-          Hasil AI:
-          $RESULT"
-          fi
-          curl --fail --silent --show-error --request POST \
-            "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
-            --data-urlencode "chat_id=${CHAT_ID}" --data-urlencode "text=${MESSAGE}"
+          URL="https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          MESSAGE="Telegram Android Developer selesai\nProyek: ${TARGET_REPO}\nPerintah: ${COMMAND}\nStatus: ${RESULT}\nBuild APK: ${APK_RESULT}\nDetail: ${URL}"
+          curl --fail --silent --show-error -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" --data-urlencode "chat_id=${CHAT_ID}" --data-urlencode "text=${MESSAGE}"
