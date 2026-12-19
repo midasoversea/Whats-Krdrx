@@ -1,0 +1,12 @@
+name = "telegram-android-ai-developer"
+main = "src/index.js"
+compatibility_date = "2026-12-19"
+
+[vars]
+GITHUB_OWNER = "midasoversea"
+GITHUB_REPO = "Whats-Krdrx"
+
+# Bind the Cloudflare KV namespace in Dashboard:
+# Variable name: PROJECTS
+# KV namespace: create one for the Telegram project registry.
+# Configure secrets in Dashboard; never put them in this file.
