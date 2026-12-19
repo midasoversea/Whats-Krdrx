@@ -182,17 +182,22 @@ jobs:
 
       - name: Commit and open draft pull request
         if: env.COMMAND == 'fix'
+        id: pull_request
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [[ -z "$(git status --porcelain)" ]]; then echo "No code changes produced."; exit 0; fi
+          if [[ -z "$(git status --porcelain)" ]]; then
+            echo "No code changes produced."
+            exit 0
+          fi
           git add app/src/
           git commit -m "AI: implement requested Whats-Krdrx fix"
           git push --set-upstream origin "telegram/ai-${GITHUB_RUN_ID}"
-          gh pr create --draft --base "$BASE_REF" --head "telegram/ai-${GITHUB_RUN_ID}" \
+          PR_URL=$(gh pr create --draft --base "$BASE_REF" --head "telegram/ai-${GITHUB_RUN_ID}" \
             --title "AI fix: Whats-Krdrx" \
-            --body "Automated draft from Telegram AI Developer. User request: $USER_PROMPT. Unit tests: ${{ steps.tests.outcome }}. APK build: ${{ steps.apk.outcome }}. Review all changes before merging."
+            --body "Automated draft from Telegram AI Developer. User request: $USER_PROMPT. Unit tests: ${{ steps.tests.outcome }}. APK build: ${{ steps.apk.outcome }}. Review all changes before merging.")
+          echo "url=$PR_URL" >> "$GITHUB_OUTPUT"
 
       - name: Notify Telegram
         if: always() && env.CHAT_ID != ''
@@ -201,6 +206,7 @@ jobs:
           TEST_RESULT: ${{ steps.tests.outcome || 'not-run' }}
           APK_RESULT: ${{ steps.apk.outcome || 'not-run' }}
           JOB_RESULT: ${{ job.status }}
+          PR_URL: ${{ steps.pull_request.outputs.url }}
         run: |
           RUN_URL="https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           MESSAGE="Whats-Krdrx AI Developer selesai.
@@ -209,6 +215,15 @@ jobs:
           Unit test: ${TEST_RESULT}
           Build APK: ${APK_RESULT}
           Detail: ${RUN_URL}"
+          if [[ -n "$PR_URL" ]]; then MESSAGE="$MESSAGE
+          Draft PR: $PR_URL"; fi
+          if [[ -f /tmp/gemini-result.txt ]]; then
+            RESULT=$(tail -c 2500 /tmp/gemini-result.txt)
+            MESSAGE="$MESSAGE
+
+          Hasil AI:
+          $RESULT"
+          fi
           curl --fail --silent --show-error --request POST \
             "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
             --data-urlencode "chat_id=${CHAT_ID}" --data-urlencode "text=${MESSAGE}"
