@@ -82,8 +82,9 @@ Di Settings > Actions > General, aktifkan izin workflow untuk membuat pull reque
 2. Simpan bot token sebagai secret di GitHub dan Cloudflare.
 3. Ambil numeric Telegram User ID Anda dari sumber tepercaya.
 4. Deploy Worker dan salin URL Worker.
-5. Daftarkan URL Worker sebagai webhook Telegram menggunakan Telegram Bot API `setWebhook`, dengan parameter `url` berisi URL Worker dan `secret_token` berisi nilai yang sama dengan `TELEGRAM_WEBHOOK_SECRET`.
-6. Jangan membagikan URL yang memuat bot token atau secret.
+5. Buka URL Worker di browser, lalu tambahkan akhiran `/register`, misalnya `https://nama-worker.username.workers.dev/register`. Worker akan mendaftarkan dirinya ke Telegram menggunakan bot token dan webhook secret yang tersimpan sebagai encrypted secrets.
+6. Respons `webhook_registered: true` menandakan Telegram menerima pendaftaran webhook.
+7. Jangan membagikan URL atau nilai secret kepada orang lain.
 
 ## 4. Daftarkan proyek lama
 
