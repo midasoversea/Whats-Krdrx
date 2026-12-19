@@ -34,7 +34,7 @@ async function createProject(env,id,chat,raw){
   };
   for(const [path,content] of Object.entries(files)) await putFile(env,repo,path,content,branch);
   const list=await projects(env,id); list.push({name,repo,description:desc,branch,url:created.html_url});
-  await env.PROJECTS.put(key(id),JSON.stringify(list)); await env.PROJECTS.put(activeKey(id),repo);
+  await env.PROJECTS.put(key(id),JSON.stringify(list)); await env.PROJECTS.put(activeKey(id),JSON.stringify(list[list.length-1]));
   await send(env,chat,"Repository privat berhasil dibuat dan kerangka Android ditambahkan.\n"+created.html_url+"\nProyek aktif: "+repo+"\nGunakan /build untuk menguji build.");
 }
 export default {
@@ -50,6 +50,7 @@ export default {
    if(["start","help"].includes(cmd)){await send(env,chat,"Telegram Android AI Developer\n/projects\n/add nama-repository | branch\n/new nama-proyek | deskripsi\n/use nama-repository\n/ask pertanyaan\n/analyze instruksi\n/fix perubahan\n/test\n/build\n/status");return Response.json({ok:true})}
    if(cmd==="projects"){const p=await projects(env,id);const active=await env.PROJECTS.get(activeKey(id),"json");await send(env,chat,p.length?p.map(x=>(x.repo===active?.repo?"[AKTIF] ":"")+x.repo).join("\n"):"Belum ada proyek. Gunakan /new nama-proyek.");return Response.json({ok:true})}
    if(cmd==="new"){await createProject(env,id,chat,arg);return Response.json({ok:true})}
+   if(cmd==="add"){const a=arg.split("|").map(x=>x.trim()),repo=a[0].includes("/")?a[0]:env.GITHUB_OWNER+"/"+a[0],branch=a[1]||"main";if(!repo.startsWith(env.GITHUB_OWNER+"/"))throw new Error("Repository harus berada di akun "+env.GITHUB_OWNER);const meta=await gh("/repos/"+repo);const list=await projects(env,id);let item=list.find(x=>x.repo===repo);if(!item){item={name:meta.name,repo,description:"Existing Android project",branch,url:meta.html_url};list.push(item)}else item.branch=branch;await env.PROJECTS.put(key(id),JSON.stringify(list));await env.PROJECTS.put(activeKey(id),JSON.stringify(item));await send(env,chat,"Repository ditambahkan dan dipilih: "+repo+" ("+branch+")");return Response.json({ok:true})}
    if(cmd==="use"){const p=await projects(env,id);const found=p.find(x=>x.repo.toLowerCase()===arg.toLowerCase()||x.name.toLowerCase()===slug(arg));if(!found)throw new Error("Proyek tidak ditemukan. Gunakan /projects.");await env.PROJECTS.put(activeKey(id),JSON.stringify(found));await send(env,chat,"Proyek aktif: "+found.repo+" ("+found.branch+")");return Response.json({ok:true})}
    const selected=await env.PROJECTS.get(activeKey(id),"json");const repo=selected?.repo;if(!repo)throw new Error("Pilih proyek dengan /use atau buat proyek dengan /new.");
    if(cmd==="status"){const data=await gh("/repos/"+env.GITHUB_OWNER+"/"+env.GITHUB_REPO+"/actions/runs?per_page=1");const run=data.workflow_runs?.[0];await send(env,chat,run?run.name+"\n"+run.status+" / "+(run.conclusion||"running")+"\n"+run.html_url:"Belum ada workflow.");return Response.json({ok:true})}
