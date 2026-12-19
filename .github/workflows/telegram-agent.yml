@@ -1,0 +1,214 @@
+name: Telegram AI Developer
+
+on:
+  repository_dispatch:
+    types: [telegram_command]
+  workflow_dispatch:
+    inputs:
+      command:
+        description: "ask, analyze, fix, test, or build"
+        required: true
+        type: choice
+        options: [ask, analyze, fix, test, build]
+      prompt:
+        description: "Instruction for the AI agent"
+        required: false
+        type: string
+      base_ref:
+        description: "Branch to work against"
+        required: true
+        default: "openclaw/archive-v6-migration"
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: read
+
+concurrency:
+  group: telegram-agent-${{ github.event.client_payload.telegram_user_id || github.actor }}
+  cancel-in-progress: false
+
+jobs:
+  run-agent:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      COMMAND: ${{ github.event.client_payload.command || inputs.command }}
+      USER_PROMPT: ${{ github.event.client_payload.prompt || inputs.prompt }}
+      CHAT_ID: ${{ github.event.client_payload.chat_id }}
+      BASE_REF: ${{ github.event.client_payload.base_ref || inputs.base_ref || 'openclaw/archive-v6-migration' }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.8-flash' }}
+      GH_TOKEN: ${{ github.token }}
+
+    steps:
+      - name: Validate command
+        shell: bash
+        run: |
+          case "$COMMAND" in ask|analyze|fix|test|build) ;; *) echo "Unsupported command"; exit 1 ;; esac
+          if [[ ! "$BASE_REF" =~ ^[A-Za-z0-9._/-]+$ ]]; then echo "Invalid base branch"; exit 1; fi
+          if [[ "$COMMAND" == "ask" || "$COMMAND" == "analyze" || "$COMMAND" == "fix" ]]; then
+            test -n "$USER_PROMPT" || { echo "Prompt is required"; exit 1; }
+            test -n "$GEMINI_API_KEY" || { echo "GEMINI_API_KEY secret is missing"; exit 1; }
+          fi
+
+      - name: Checkout project branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.client_payload.base_ref || inputs.base_ref || 'openclaw/archive-v6-migration' }}
+          fetch-depth: 0
+
+      - name: Set up Java 17
+        if: env.COMMAND == 'test' || env.COMMAND == 'build' || env.COMMAND == 'fix'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        if: env.COMMAND == 'test' || env.COMMAND == 'build' || env.COMMAND == 'fix'
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle
+        if: env.COMMAND == 'test' || env.COMMAND == 'build' || env.COMMAND == 'fix'
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare isolated AI branch
+        if: env.COMMAND == 'fix'
+        shell: bash
+        run: |
+          git config user.name "whats-krdrx-telegram-agent"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "telegram/ai-${GITHUB_RUN_ID}"
+
+      - name: Install Gemini CLI
+        if: env.COMMAND == 'ask' || env.COMMAND == 'analyze' || env.COMMAND == 'fix'
+        run: npm install --global @google/gemini-cli@latest
+
+      - name: Configure restricted Gemini tools
+        if: env.COMMAND == 'ask' || env.COMMAND == 'analyze' || env.COMMAND == 'fix'
+        shell: bash
+        run: |
+          mkdir -p .gemini
+          cat > .gemini/settings.json <<'JSON'
+          {
+            "tools": {
+              "core": [
+                "read_file",
+                "read_many_files",
+                "list_directory",
+                "glob",
+                "grep_search",
+                "write_file",
+                "replace"
+              ]
+            },
+            "general": { "enableAutoUpdate": false }
+          }
+          JSON
+
+      - name: Run Gemini read-only analysis
+        if: env.COMMAND == 'ask' || env.COMMAND == 'analyze'
+        shell: bash
+        run: |
+          if [[ "$COMMAND" == "analyze" ]]; then
+            TASK="Audit this Android project. Do not modify files. Return findings with file paths, code evidence, severity, and recommended fixes."
+          else
+            TASK="Answer the user's question using repository source as evidence. Do not modify files."
+          fi
+          PROMPT="$TASK
+
+          User instruction:
+          $USER_PROMPT
+
+          Project constraints: Android Kotlin, Jetpack Compose, AGP 8.13.0, Kotlin 2.2.20, Java 17.
+          Do not claim tests were run. Do not reveal secrets or environment variables."
+          gemini --prompt "$PROMPT" --model "$GEMINI_MODEL" --approval-mode=plan --output-format text | tee /tmp/gemini-result.txt
+
+      - name: Run Gemini code changes
+        if: env.COMMAND == 'fix'
+        shell: bash
+        run: |
+          PROMPT="You are the senior Android engineer for Whats-Krdrx.
+          Inspect relevant Kotlin source and tests, then implement the user's requested fix.
+          Project baseline: AGP 8.13.0, Kotlin 2.2.20, Java 17, Jetpack Compose.
+          You may edit files only under app/src/.
+          Do not edit .github, Gradle files, signing configuration, manifests, or secrets.
+          Do not run shell commands or change unrelated features.
+          Add or update unit tests where appropriate. Preserve behavior outside the requested change.
+          User request:
+          $USER_PROMPT"
+          gemini --prompt "$PROMPT" --model "$GEMINI_MODEL" --approval-mode=auto_edit --output-format text | tee /tmp/gemini-result.txt
+
+      - name: Enforce allowed file changes
+        if: env.COMMAND == 'fix'
+        shell: bash
+        run: |
+          rm -rf .gemini
+          mapfile -t CHANGED < <(git status --porcelain | sed -E 's/^...//')
+          for path in "${CHANGED[@]}"; do
+            [[ "$path" == app/src/* ]] || { echo "Disallowed file changed: $path"; exit 1; }
+          done
+          git diff --check
+
+      - name: Run unit tests
+        if: env.COMMAND == 'test' || env.COMMAND == 'build' || env.COMMAND == 'fix'
+        id: tests
+        continue-on-error: true
+        shell: bash
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon testDebugUnitTest
+
+      - name: Build debug APK
+        if: env.COMMAND == 'build' || env.COMMAND == 'fix'
+        id: apk
+        continue-on-error: true
+        shell: bash
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon assembleDebug
+
+      - name: Upload debug APK
+        if: (env.COMMAND == 'build' || env.COMMAND == 'fix') && steps.apk.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Whats-Krdrx-debug-${{ github.run_number }}
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Commit and open draft pull request
+        if: env.COMMAND == 'fix'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ -z "$(git status --porcelain)" ]]; then echo "No code changes produced."; exit 0; fi
+          git add app/src/
+          git commit -m "AI: implement requested Whats-Krdrx fix"
+          git push --set-upstream origin "telegram/ai-${GITHUB_RUN_ID}"
+          gh pr create --draft --base "$BASE_REF" --head "telegram/ai-${GITHUB_RUN_ID}" \
+            --title "AI fix: Whats-Krdrx" \
+            --body "Automated draft from Telegram AI Developer. User request: $USER_PROMPT. Unit tests: ${{ steps.tests.outcome }}. APK build: ${{ steps.apk.outcome }}. Review all changes before merging."
+
+      - name: Notify Telegram
+        if: always() && env.CHAT_ID != ''
+        shell: bash
+        env:
+          TEST_RESULT: ${{ steps.tests.outcome || 'not-run' }}
+          APK_RESULT: ${{ steps.apk.outcome || 'not-run' }}
+          JOB_RESULT: ${{ job.status }}
+        run: |
+          RUN_URL="https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          MESSAGE="Whats-Krdrx AI Developer selesai.
+          Perintah: ${COMMAND}
+          Status workflow: ${JOB_RESULT}
+          Unit test: ${TEST_RESULT}
+          Build APK: ${APK_RESULT}
+          Detail: ${RUN_URL}"
+          curl --fail --silent --show-error --request POST \
+            "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${CHAT_ID}" --data-urlencode "text=${MESSAGE}"
