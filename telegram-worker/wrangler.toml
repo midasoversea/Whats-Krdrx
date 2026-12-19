@@ -1,0 +1,9 @@
+name = "whats-krdrx-telegram-bridge"
+main = "src/index.js"
+compatibility_date = "2026-12-19"
+
+[vars]
+GITHUB_OWNER = "midasoversea"
+GITHUB_REPO = "Whats-Krdrx"
+TARGET_BRANCH = "openclaw/archive-v6-migration"
+GEMINI_MODEL = "gemini-3.8-flash"
