@@ -47,15 +47,15 @@ export default {
   if(!match){await send(env,chat,"Gunakan /help.");return Response.json({ok:true})}
   const cmd=match[1].toLowerCase(),arg=(match[2]||"").trim();
   try{
-   if(["start","help"].includes(cmd)){await send(env,chat,"Telegram Android AI Developer\n/projects\n/new nama-proyek | deskripsi\n/use nama-repository\n/ask pertanyaan\n/analyze instruksi\n/fix perubahan\n/test\n/build\n/status");return Response.json({ok:true})}
-   if(cmd==="projects"){const p=await projects(env,id);const active=await env.PROJECTS.get(activeKey(id));await send(env,chat,p.length?p.map(x=>(x.repo===active?"[AKTIF] ":"")+x.repo).join("\n"):"Belum ada proyek. Gunakan /new nama-proyek.");return Response.json({ok:true})}
+   if(["start","help"].includes(cmd)){await send(env,chat,"Telegram Android AI Developer\n/projects\n/add nama-repository | branch\n/new nama-proyek | deskripsi\n/use nama-repository\n/ask pertanyaan\n/analyze instruksi\n/fix perubahan\n/test\n/build\n/status");return Response.json({ok:true})}
+   if(cmd==="projects"){const p=await projects(env,id);const active=await env.PROJECTS.get(activeKey(id),"json");await send(env,chat,p.length?p.map(x=>(x.repo===active?.repo?"[AKTIF] ":"")+x.repo).join("\n"):"Belum ada proyek. Gunakan /new nama-proyek.");return Response.json({ok:true})}
    if(cmd==="new"){await createProject(env,id,chat,arg);return Response.json({ok:true})}
-   if(cmd==="use"){const p=await projects(env,id);const found=p.find(x=>x.repo.toLowerCase()===arg.toLowerCase()||x.name.toLowerCase()===slug(arg));if(!found)throw new Error("Proyek tidak ditemukan. Gunakan /projects.");await env.PROJECTS.put(activeKey(id),found.repo);await send(env,chat,"Proyek aktif: "+found.repo);return Response.json({ok:true})}
-   const repo=await env.PROJECTS.get(activeKey(id));if(!repo)throw new Error("Pilih proyek dengan /use atau buat proyek dengan /new.");
+   if(cmd==="use"){const p=await projects(env,id);const found=p.find(x=>x.repo.toLowerCase()===arg.toLowerCase()||x.name.toLowerCase()===slug(arg));if(!found)throw new Error("Proyek tidak ditemukan. Gunakan /projects.");await env.PROJECTS.put(activeKey(id),JSON.stringify(found));await send(env,chat,"Proyek aktif: "+found.repo+" ("+found.branch+")");return Response.json({ok:true})}
+   const selected=await env.PROJECTS.get(activeKey(id),"json");const repo=selected?.repo;if(!repo)throw new Error("Pilih proyek dengan /use atau buat proyek dengan /new.");
    if(cmd==="status"){const data=await gh("/repos/"+env.GITHUB_OWNER+"/"+env.GITHUB_REPO+"/actions/runs?per_page=1");const run=data.workflow_runs?.[0];await send(env,chat,run?run.name+"\n"+run.status+" / "+(run.conclusion||"running")+"\n"+run.html_url:"Belum ada workflow.");return Response.json({ok:true})}
    if(!["ask","analyze","fix","test","build"].includes(cmd))throw new Error("Perintah tidak dikenal. Gunakan /help.");
    if(["ask","analyze","fix"].includes(cmd)&&!arg)throw new Error("Tambahkan instruksi setelah perintah.");
-   await gh("/repos/"+env.GITHUB_OWNER+"/"+env.GITHUB_REPO+"/dispatches","POST",{event_type:"telegram_command",client_payload:{command:cmd,prompt:arg,chat_id:String(chat),telegram_user_id:id,target_repo:repo,base_ref:"main"}});
+   await gh("/repos/"+env.GITHUB_OWNER+"/"+env.GITHUB_REPO+"/dispatches","POST",{event_type:"telegram_command",client_payload:{command:cmd,prompt:arg,chat_id:String(chat),telegram_user_id:id,target_repo:repo,base_ref:selected.branch||"main"}});
    await send(env,chat,"Diteruskan ke GitHub Actions: "+cmd+"\nProyek: "+repo);
   }catch(e){await send(env,chat,"Gagal: "+e.message)}
   return Response.json({ok:true});
