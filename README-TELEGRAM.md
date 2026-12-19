@@ -32,7 +32,7 @@ Optional repository variable:
 
 - GEMINI_MODEL: model available to the API key, default gemini-3.8-flash.
 
-The workflow uses GITHUB_TOKEN with contents: write and pull-requests: write for branch push and draft PR creation.
+The workflow uses GITHUB_TOKEN with contents: write and pull-requests: write for branch push and draft PR creation. In repository Settings > Actions > General, allow GitHub Actions to create and approve pull requests. Keep workflow permissions restricted to the permissions declared in the workflow.
 
 ## 3. Deploy Cloudflare Worker without Termux
 
