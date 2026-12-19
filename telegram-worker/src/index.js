@@ -14,25 +14,26 @@ const key = id => "projects:"+id, activeKey = id => "active:"+id;
 async function projects(env,id){ return await env.PROJECTS.get(key(id),"json") || []; }
 function slug(s){return String(s||"").toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"").slice(0,80);}
 function b64(s){const bytes=new TextEncoder().encode(s);let bin="";for(const b of bytes)bin+=String.fromCharCode(b);return btoa(bin);}
-async function putFile(env,repo,path,content){
-  await gh("/repos/"+repo+"/contents/"+path,"PUT",{message:"Bootstrap Android project: "+path,content:b64(content),branch:"main"});
+async function putFile(env,repo,path,content,branch){
+  await gh("/repos/"+repo+"/contents/"+path,"PUT",{message:"Bootstrap Android project: "+path,content:b64(content),branch});
 }
 async function createProject(env,id,chat,raw){
   const parts=raw.split("|").map(x=>x.trim()), name=slug(parts[0]), desc=parts.slice(1).join(" | ") || "Android Kotlin and Jetpack Compose project";
   if(!name) throw new Error("Format: /new nama-proyek | deskripsi");
   const repo=env.GITHUB_OWNER+"/"+name;
   const created=await gh("/user/repos","POST",{name,description:desc,private:true,auto_init:true,has_issues:true,has_wiki:false});
+  const branch=created.default_branch || "main";
   const files={
     "settings.gradle.kts":'pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }\ndependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }\nrootProject.name = "'+name+'"\ninclude(":app")\n',
     "build.gradle.kts":'plugins { id("com.android.application") version "8.13.0" apply false; id("org.jetbrains.kotlin.android") version "2.2.20" apply false; id("org.jetbrains.kotlin.plugin.compose") version "2.2.20" apply false }\n',
     "gradle.properties":"org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8\nandroid.useAndroidX=true\nkotlin.code.style=official\n",
-    "app/build.gradle.kts":'plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id("org.jetbrains.kotlin.plugin.compose") }\nandroid { namespace = "com.krdrx.'+name.replace(/-/g,"")+'"; compileSdk = 36; defaultConfig { applicationId = "com.krdrx.'+name.replace(/-/g,"")+'"; minSdk = 23; targetSdk = 35; versionCode = 1; versionName = "1.0" } }\ndependencies { implementation("androidx.core:core-ktx:1.17.0"); implementation("androidx.activity:activity-compose:1.11.0"); implementation(platform("androidx.compose:compose-bom:2025.10.00")); implementation("androidx.compose.ui:ui"); implementation("androidx.compose.ui:ui-tooling-preview"); implementation("androidx.compose.material3:material3"); debugImplementation("androidx.compose.ui:ui-tooling") }\n',
+    "app/build.gradle.kts":'plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id("org.jetbrains.kotlin.plugin.compose") }\nandroid { namespace = "com.krdrx.app'+name.replace(/-/g,"")+'"; compileSdk = 36; defaultConfig { applicationId = "com.krdrx.app'+name.replace(/-/g,"")+'"; minSdk = 23; targetSdk = 35; versionCode = 1; versionName = "1.0" } }\ndependencies { implementation("androidx.core:core-ktx:1.17.0"); implementation("androidx.activity:activity-compose:1.11.0"); implementation(platform("androidx.compose:compose-bom:2025.10.00")); implementation("androidx.compose.ui:ui"); implementation("androidx.compose.ui:ui-tooling-preview"); implementation("androidx.compose.material3:material3"); debugImplementation("androidx.compose.ui:ui-tooling") }\n',
     "app/src/main/AndroidManifest.xml":'<?xml version="1.0" encoding="utf-8"?>\n<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:theme="@android:style/Theme.Material.Light.NoActionBar" android:label="'+name+'"><activity android:name=".MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity></application></manifest>\n',
-    "app/src/main/java/com/krdrx/"+name.replace(/-/g,"")+"/MainActivity.kt":'package com.krdrx.'+name.replace(/-/g,"")+'\n\nimport android.os.Bundle\nimport androidx.activity.ComponentActivity\nimport androidx.activity.compose.setContent\nimport androidx.compose.material3.MaterialTheme\nimport androidx.compose.material3.Surface\nimport androidx.compose.material3.Text\nimport androidx.compose.foundation.layout.*\nimport androidx.compose.ui.Alignment\nimport androidx.compose.ui.Modifier\n\nclass MainActivity : ComponentActivity() { override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); setContent { MaterialTheme { Surface(Modifier.fillMaxSize()) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("'+name+'") } } } } } }\n',
+    "app/src/main/java/com/krdrx/"+name.replace(/-/g,"")+"/MainActivity.kt":'package com.krdrx.app'+name.replace(/-/g,"")+'\n\nimport android.os.Bundle\nimport androidx.activity.ComponentActivity\nimport androidx.activity.compose.setContent\nimport androidx.compose.material3.MaterialTheme\nimport androidx.compose.material3.Surface\nimport androidx.compose.material3.Text\nimport androidx.compose.foundation.layout.*\nimport androidx.compose.ui.Alignment\nimport androidx.compose.ui.Modifier\n\nclass MainActivity : ComponentActivity() { override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); setContent { MaterialTheme { Surface(Modifier.fillMaxSize()) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("'+name+'") } } } } } }\n',
     "README.md":"# "+name+"\n\n"+desc+"\n\nAndroid project using Kotlin and Jetpack Compose. Managed through Telegram AI Developer.\n",
   };
-  for(const [path,content] of Object.entries(files)) await putFile(env,repo,path,content);
-  const list=await projects(env,id); list.push({name,repo,description:desc,branch:"main",url:created.html_url});
+  for(const [path,content] of Object.entries(files)) await putFile(env,repo,path,content,branch);
+  const list=await projects(env,id); list.push({name,repo,description:desc,branch,url:created.html_url});
   await env.PROJECTS.put(key(id),JSON.stringify(list)); await env.PROJECTS.put(activeKey(id),repo);
   await send(env,chat,"Repository privat berhasil dibuat dan kerangka Android ditambahkan.\n"+created.html_url+"\nProyek aktif: "+repo+"\nGunakan /build untuk menguji build.");
 }
