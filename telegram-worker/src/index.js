@@ -49,7 +49,7 @@ export default {
   const cmd=match[1].toLowerCase(),arg=(match[2]||"").trim();
   try{
    if(["start","help"].includes(cmd)){await send(env,chat,"Telegram Android AI Developer\n/projects\n/new nama-proyek | deskripsi\n/use nama-repository\n/ask pertanyaan\n/analyze instruksi\n/fix perubahan\n/test\n/build\n/status");return Response.json({ok:true})}
-   if(cmd==="projects"){const p=await projects(env,id);await send(env,chat,p.length?p.map(x=>(x.repo===await env.PROJECTS.get(activeKey(id))?"* ":"")+x.repo).join("\n"):"Belum ada proyek. Gunakan /new nama-proyek.");return Response.json({ok:true})}
+   if(cmd==="projects"){const p=await projects(env,id);const active=await env.PROJECTS.get(activeKey(id));await send(env,chat,p.length?p.map(x=>(x.repo===active?"[AKTIF] ":"")+x.repo).join("\n"):"Belum ada proyek. Gunakan /new nama-proyek.");return Response.json({ok:true})}
    if(cmd==="new"){await createProject(env,id,chat,arg);return Response.json({ok:true})}
    if(cmd==="use"){const p=await projects(env,id);const found=p.find(x=>x.repo.toLowerCase()===arg.toLowerCase()||x.name.toLowerCase()===slug(arg));if(!found)throw new Error("Proyek tidak ditemukan. Gunakan /projects.");await env.PROJECTS.put(activeKey(id),found.repo);await send(env,chat,"Proyek aktif: "+found.repo);return Response.json({ok:true})}
    const repo=await env.PROJECTS.get(activeKey(id));if(!repo)throw new Error("Pilih proyek dengan /use atau buat proyek dengan /new.");
