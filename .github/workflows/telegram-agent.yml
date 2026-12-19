@@ -92,13 +92,13 @@ jobs:
           test -n "$GEMINI_MODEL" || { echo "Set GEMINI_MODEL repository variable"; exit 1; }
           if [[ "$COMMAND" == "fix" ]]; then
             TASK="Act as a senior Android Kotlin and Jetpack Compose engineer. Inspect relevant source, implement only the requested change, add or update tests, preserve unrelated behavior. Do not edit CI, secrets, signing, or unrelated files. User request: $USER_PROMPT"
-            gemini --prompt "$TASK" --model "$GEMINI_MODEL" --approval-mode=auto_edit --output-format text | tee "$RUNNER_TEMP/ai-result.txt"
+            gemini --prompt "$TASK" --model "$GEMINI_MODEL" --skip-trust --approval-mode=auto_edit --output-format text | tee "$RUNNER_TEMP/ai-result.txt"
           elif [[ "$COMMAND" == "analyze" ]]; then
             TASK="Audit this Android Kotlin/Jetpack Compose project without modifying files. Report findings with file paths, code evidence, severity, and fixes. Request: $USER_PROMPT"
-            gemini --prompt "$TASK" --model "$GEMINI_MODEL" --approval-mode=plan --output-format text | tee "$RUNNER_TEMP/ai-result.txt"
+            gemini --prompt "$TASK" --model "$GEMINI_MODEL" --skip-trust --approval-mode=plan --output-format text | tee "$RUNNER_TEMP/ai-result.txt"
           else
             TASK="Answer using the checked-out Android project as evidence. Do not modify files. User question: $USER_PROMPT"
-            gemini --prompt "$TASK" --model "$GEMINI_MODEL" --approval-mode=plan --output-format text | tee "$RUNNER_TEMP/ai-result.txt"
+            gemini --prompt "$TASK" --model "$GEMINI_MODEL" --skip-trust --approval-mode=plan --output-format text | tee "$RUNNER_TEMP/ai-result.txt"
           fi
       - name: Run unit tests
         if: env.COMMAND == 'test' || env.COMMAND == 'build' || env.COMMAND == 'fix'
