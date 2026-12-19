@@ -1,87 +1,121 @@
-# Whats-Krdrx Telegram AI Developer
+# Telegram Android AI Developer (Multi-Project)
 
-Telegram is the remote command interface. Cloudflare Workers validates the Telegram sender and dispatches a repository event. Gemini CLI runs on a GitHub-hosted Actions runner. Gradle tests and APK builds remain on GitHub Actions.
+Satu bot Telegram mengelola beberapa repository Android milik akun GitHub `midasoversea`. Cloudflare Worker menjadi webhook dan project registry. GitHub Actions pada repository controller menjalankan Gemini CLI, Gradle tests, dan APK build terhadap repository yang dipilih.
 
-## Commands
+## Perintah Telegram
 
-- /start or /help
-- /status
-- /ask <question>
-- /analyze <instruction>
-- /fix <bug or change request>
-- /test
-- /build
+- `/start` atau `/help`
+- `/projects` - daftar proyek terdaftar dan proyek aktif
+- `/add nama-repository | branch` - daftarkan repository yang sudah ada, misalnya `/add Whats-Krdrx | openclaw/archive-v6-migration`
+- `/new nama-proyek | deskripsi` - buat repository Android privat baru dan scaffold Kotlin/Compose
+- `/use nama-repository` - pilih proyek aktif
+- `/ask pertanyaan`
+- `/analyze instruksi`
+- `/fix permintaan perubahan` - membuat branch terpisah dan draft PR
+- `/test`
+- `/build`
+- `/status` - status workflow controller terakhir
 
-AI edits are restricted to app/src/. A fix creates a separate branch and a draft pull request. It never merges automatically.
+Perintah coding tidak melakukan merge otomatis. Tinjau setiap diff dan hasil tes sebelum merge.
 
-## 1. Create Telegram bot
+## Arsitektur
 
-1. Open @BotFather in Telegram.
-2. Run /newbot and follow the prompts.
-3. Save the bot token privately.
-4. Obtain your numeric Telegram user ID using a trusted method.
+1. Telegram mengirim update ke Cloudflare Worker.
+2. Worker memeriksa webhook secret, private chat, dan Telegram User ID.
+3. Cloudflare KV menyimpan daftar proyek serta proyek aktif per Telegram User ID.
+4. Worker membuat repository baru melalui GitHub REST API jika menerima `/new`.
+5. Worker mengirim `repository_dispatch` ke repository controller ini, dengan nama repository target dan branch.
+6. GitHub Actions mengambil source repository target menggunakan `PROJECTS_GITHUB_TOKEN`.
+7. Gemini CLI menganalisis atau mengubah source. Gradle menjalankan unit tests/build.
+8. Perubahan dari `/fix` didorong ke branch terpisah dan dibuatkan draft pull request.
 
-## 2. Configure GitHub secrets
+GitHub mensyaratkan workflow `repository_dispatch` tersedia pada default branch repository controller. Karena itu, PR ini harus ditinjau dan digabung ke `main` sebelum webhook digunakan.
 
-In repository Settings > Secrets and variables > Actions, add:
+## 1. GitHub Actions secrets dan variables
 
-- GEMINI_API_KEY: key from Google AI Studio.
-- TELEGRAM_BOT_TOKEN: token from BotFather.
+Di repository controller `midasoversea/Whats-Krdrx`, buka Settings > Secrets and variables > Actions.
 
-Optional repository variable:
+Tambahkan **Repository secrets**:
 
-- GEMINI_MODEL: model available to the API key, default gemini-3.8-flash.
+- `PROJECTS_GITHUB_TOKEN`: fine-grained personal access token milik akun Anda.
+- `GEMINI_API_KEY`: API key dari Google AI Studio.
+- `TELEGRAM_BOT_TOKEN`: token bot dari BotFather.
 
-The workflow uses GITHUB_TOKEN with contents: write and pull-requests: write for branch push and draft PR creation. In repository Settings > Actions > General, allow GitHub Actions to create and approve pull requests. Keep workflow permissions restricted to the permissions declared in the workflow.
+Tambahkan **Repository variable**:
 
-## 3. Deploy Cloudflare Worker without Termux
+- `GEMINI_MODEL`: nama model Gemini yang benar-benar tersedia untuk API key Anda. Jangan mengandalkan nama model default dari contoh lama; periksa model yang tersedia di Google AI Studio.
 
-1. Open Cloudflare Dashboard > Workers & Pages.
-2. Create a Worker and choose the online code editor.
-3. Copy the complete contents of telegram-worker/src/index.js into the editor.
-4. Deploy the Worker.
-5. Open Worker Settings > Variables and Secrets.
-6. Add these plain-text variables:
-   - GITHUB_OWNER = midasoversea
-   - GITHUB_REPO = Whats-Krdrx
-   - TARGET_BRANCH = openclaw/archive-v6-migration
-7. Add these encrypted secrets:
-   - TELEGRAM_BOT_TOKEN
-   - TELEGRAM_WEBHOOK_SECRET
-   - AUTHORIZED_TELEGRAM_USER_ID
-   - GITHUB_DISPATCH_TOKEN
+Konfigurasi `PROJECTS_GITHUB_TOKEN`:
+- Resource owner: `midasoversea`.
+- Repository access: All repositories, agar repository baru ikut dapat diakses.
+- Repository permissions: Repository creation: write; Contents: read and write; Pull requests: read and write; Actions: read.
+- Token yang sama dipasang di Cloudflare sebagai `GITHUB_DISPATCH_TOKEN`.
 
-Create GITHUB_DISPATCH_TOKEN as a fine-grained GitHub token limited to this repository. Grant Contents: read and write, plus Actions: read for /status. It creates repository_dispatch events and reads Actions status.
+Jangan menaruh token di source code, chat, atau file README. Jika token pernah terekspos, cabut dan buat token baru.
 
-Use the Worker URL shown by Cloudflare in the next step. No terminal or Termux is required for this dashboard deployment.
+Di Settings > Actions > General, aktifkan izin workflow untuk membuat pull request jika pengaturan repository memblokirnya.
 
-The workflow file must first be merged into the repository default branch because repository_dispatch workflows are loaded from the default branch. The Worker TARGET_BRANCH variable selects the branch that the agent will check out and modify.
+## 2. Cloudflare Worker
 
-## 4. Register webhook
+1. Buka Cloudflare Dashboard > Workers & Pages.
+2. Buat Worker baru. Gunakan online editor.
+3. Salin seluruh isi `telegram-worker/src/index.js` dari branch PR ini.
+4. Deploy Worker.
+5. Buat KV namespace, misalnya `TELEGRAM_PROJECTS`.
+6. Pada Worker Settings > Bindings, tambahkan KV Namespace binding:
+   - Variable name: `PROJECTS`
+   - KV namespace: `TELEGRAM_PROJECTS`
+7. Tambahkan plain-text variables:
+   - `GITHUB_OWNER` = `midasoversea`
+   - `GITHUB_REPO` = `Whats-Krdrx`
+8. Tambahkan encrypted secrets:
+   - `TELEGRAM_BOT_TOKEN`
+   - `TELEGRAM_WEBHOOK_SECRET`
+   - `AUTHORIZED_TELEGRAM_USER_ID`
+   - `GITHUB_DISPATCH_TOKEN`
 
-After deployment, register the Worker URL with Telegram:
+`GITHUB_DISPATCH_TOKEN` harus sama dengan `PROJECTS_GITHUB_TOKEN`. Jangan gunakan token dengan akses lebih luas dari yang diperlukan.
 
-    curl -X POST "https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN>/setWebhook" \
-      -d "url=https://<WORKER_SUBDOMAIN>.workers.dev" \
-      -d "secret_token=<TELEGRAM_WEBHOOK_SECRET>" \
-      -d 'allowed_updates=["message"]'
+## 3. Telegram webhook
 
-Use the same secret value in Cloudflare Worker secrets. Never paste bot tokens or API keys into Telegram chats or source files.
+1. Buat bot melalui `@BotFather` dengan perintah `/newbot`.
+2. Simpan bot token sebagai secret di GitHub dan Cloudflare.
+3. Ambil numeric Telegram User ID Anda dari sumber tepercaya.
+4. Deploy Worker dan salin URL Worker.
+5. Daftarkan URL Worker sebagai webhook Telegram menggunakan Telegram Bot API `setWebhook`, dengan parameter `url` berisi URL Worker dan `secret_token` berisi nilai yang sama dengan `TELEGRAM_WEBHOOK_SECRET`.
+6. Jangan membagikan URL yang memuat bot token atau secret.
 
-## 5. Test
+## 4. Daftarkan proyek lama
 
-1. Send /start.
-2. Send /status.
-3. Send /analyze review the notification archive implementation.
-4. Send /test.
-5. Send /build.
-6. Only after reviewing the first results, test /fix.
+Setelah Worker aktif, kirim perintah berikut satu per satu. Sesuaikan nama branch bila berbeda:
 
-## Security notes
+```
+/add Whats-Krdrx | openclaw/archive-v6-migration
+/add widget_jam_kalender_krdrx | main
+/add ChargingMonitor | main
+/projects
+```
 
-- The Worker accepts only private messages from AUTHORIZED_TELEGRAM_USER_ID.
-- Do not expose Worker secrets or GitHub tokens.
-- AI changes are restricted to app/src/ and go to a draft PR.
-- Review every diff and test result before merging.
-- Gemini API free-tier availability, model access, and quotas depend on the Google AI Studio account.
-- GitHub-hosted Actions minutes and artifact retention depend on the repository plan.
+Nama repository harus sesuai dengan repository yang ada di akun GitHub Anda. Jika nama atau branch berbeda, gunakan nilai sebenarnya. Proyek aktif dapat diganti dengan `/use nama-repository`.
+
+## 5. Buat proyek Android baru
+
+Contoh:
+
+```
+/new aplikasi-catatan | Aplikasi catatan sederhana dengan Kotlin dan Jetpack Compose
+```
+
+Worker membuat repository privat dan mengisi struktur dasar Gradle Kotlin DSL, manifest, dan MainActivity Compose. Proyek otomatis menjadi proyek aktif.
+
+## Batasan dan status validasi
+
+- PR ini belum dideploy ke Cloudflare.
+- Belum ada token, KV binding, webhook, atau GitHub Actions secret yang dikonfigurasi.
+- Belum ada workflow yang dijalankan. Kode Worker dan workflow perlu diuji setelah konfigurasi.
+- Build proyek baru memakai versi Android Gradle Plugin, Kotlin, Android SDK, dan dependency yang ditulis pada scaffold. Versi dependency perlu diverifikasi melalui build pertama.
+- Gemini model harus ditentukan lewat `GEMINI_MODEL` sesuai akses API key Anda.
+- `/status` menampilkan workflow controller terbaru, bukan riwayat lengkap tiap proyek.
+- Worker ini dirancang untuk satu pemilik Telegram yang diizinkan. Registry dipisahkan berdasarkan Telegram User ID.
+- Perintah `/new` membuat repository privat. Token harus mempunyai izin pembuatan repository dan akses ke seluruh repository target.
+
