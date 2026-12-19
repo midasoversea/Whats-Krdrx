@@ -47,7 +47,7 @@ Set secrets:
     npx wrangler secret put AUTHORIZED_TELEGRAM_USER_ID
     npx wrangler secret put GITHUB_DISPATCH_TOKEN
 
-GITHUB_DISPATCH_TOKEN must be a fine-grained token limited to this repository with Contents: read and write. It creates repository_dispatch events and reads Actions status.
+GITHUB_DISPATCH_TOKEN must be a fine-grained token limited to this repository with Contents: read and write, plus Actions: read for /status. It creates repository_dispatch events and reads Actions status.
 
 Set TARGET_BRANCH in wrangler.toml to the branch the AI should work against. The workflow file must first be merged into the repository default branch because repository_dispatch workflows are loaded from the default branch.
 
